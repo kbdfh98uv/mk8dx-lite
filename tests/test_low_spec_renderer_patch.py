@@ -104,7 +104,30 @@ def main():
         apply('native-precompile-memory.patch', (patches / '0102-release-precompile-stage-memory.patch').read_text())
         apply('native-texture-handle-cbuf.patch', (patches / '0103-avoid-rewriting-texture-handle-cbuf.patch').read_text())
         apply('native-swizzle-format.patch', (patches / '0105-avoid-layout-calculation-for-native-swizzle.patch').read_text())
+        apply('native-vertex-input-mask.patch', (patches / '0106-precompute-vertex-input-read-mask.patch').read_text())
         source = (root / RENDERER).read_text()
+        vertex_mask_begin = source.index('u32 VertexInputMask(')
+        vertex_mask_end = source.index('struct ProgramEntry {', vertex_mask_begin)
+        vertex_mask_source = source[vertex_mask_begin:vertex_mask_end]
+        layout_begin = source.index('    static constexpr u32 kZeroStream', vertex_mask_end)
+        layout_end = source.index('    // Layouts depend only', layout_begin)
+        layout = source[layout_begin:layout_end]
+        (root / 'native_vertex_input_mask.inc').write_text(vertex_mask_source + layout)
+        loop = ('        for (u32 inputs = vs.vertex_inputs; inputs; inputs &= inputs - 1) {\n'
+                '            const u32 i = static_cast<u32>(std::countr_zero(inputs));')
+        assert layout.count(loop) == 1
+        (root / 'native_vertex_input_reference.inc').write_text(
+            layout[layout.index('    static void ComputeVertexLayoutInto'):].replace(
+                'ComputeVertexLayoutInto', 'ReferenceLayout').replace(
+                loop, '        for (u32 i = 0; i < 32; ++i) {\n'
+                      '            if (!vs.info.loads.Generic(i)) continue;'))
+        assert 'entry.stages.back().vertex_inputs = VertexInputMask(t.info.loads);' in source
+        assert 'entry.vertex_inputs != vs.vertex_inputs' in source
+        vertex_exe = root / 'native_vertex_input_mask_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root), str(ROOT / 'tests/native_vertex_input_mask_fixture.cpp'),
+                        '-o', str(vertex_exe)], check=True)
+        subprocess.run([str(vertex_exe)], check=True)
         swizzle_begin = source.index("                    // The texture's own channel swizzle")
         swizzle_end = source.index('                    const VkImageView view = SampleViewFor(', swizzle_begin)
         swizzle = source[swizzle_begin:swizzle_end]
@@ -464,6 +487,7 @@ int main(){
         settle_begin = source.index('    static u32 RemainingPrebuildFrames(')
         settle_end = source.index('    // Keep each worker', settle_begin)
         fixture = (ROOT / 'tests/layout_prebuild_fixture.cpp').read_text()
+        fixture = fixture.replace('/* EXACT_VERTEX_MASK */', vertex_mask_source)
         fixture = fixture.replace('/* EXACT_LAYOUT */', source[layout_begin:layout_end])
         fixture = fixture.replace('/* EXACT_BITMAP */', source[bitmap_begin:bitmap_end])
         fixture = fixture.replace('/* EXACT_SETTLE */', source[settle_begin:settle_end])

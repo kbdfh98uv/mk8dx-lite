@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <bitset>
 #include <cassert>
 #include <cstdint>
@@ -17,7 +18,9 @@ struct VkVertexInputAttributeDescription {u32 location,binding,format,offset; bo
 struct VkVertexInputBindingDescription {u32 binding,stride,inputRate; bool operator==(const VkVertexInputBindingDescription&) const=default;};
 namespace Shader {enum class Stage {VertexB,Fragment};}
 struct Loads {std::bitset<512> mask; bool Generic(size_t i) const {for(size_t j=0;j<4;j++) if(mask[32+4*i+j])return true;return false;}};
-struct ProgramEntry {struct Stage {Shader::Stage stage=Shader::Stage::VertexB; u64 data=0; struct {Loads loads;} info;};};
+namespace Shader { using VaryingState = ::Loads; }
+/* EXACT_VERTEX_MASK */
+struct ProgramEntry {struct Stage {Shader::Stage stage=Shader::Stage::VertexB; u64 data=0; struct {Loads loads;} info; u32 vertex_inputs=0;};};
 struct DrawState {std::vector<u32> attribs,streams;};
 struct Backend {
     static VkFormat MapVertexFormat(u32 v) {return v==0||v>128 ? 0 : v;}
@@ -34,6 +37,7 @@ int main(){
     for(size_t i=0;i<programs.size();++i){
         auto& p=programs[i]; p.data=i*256;
         for(size_t j=0;j<32;++j)if(rng()%3==0)p.info.loads.mask.set(32+j*4+rng()%4);
+        p.vertex_inputs=VertexInputMask(p.info.loads);
     }
     for(auto& s:states){
         s.attribs.resize(32);s.streams.resize(32);
@@ -50,6 +54,7 @@ int main(){
     for(int i=0;i<10000;++i){
         auto p=programs[rng()%16];auto st=states[rng()%32];
         p.info.loads.mask.flip(32+rng()%128);st.attribs.resize(rng()%40);st.streams.resize(rng()%40);
+        p.vertex_inputs=VertexInputMask(p.info.loads);
         if(i%7==0)p.stage=Shader::Stage::Fragment;
         check(p,st);
     }

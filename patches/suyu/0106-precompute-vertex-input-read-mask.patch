@@ -1,0 +1,84 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1238,8 +1238,17 @@
+     }
+     std::vector<u32>{}.swap(xfb);
+ }
+
++// Collapse the shader's component reads once, when its module is built.
++u32 VertexInputMask(const Shader::VaryingState& loads) {
++    u32 mask = 0;
++    for (u32 i = 0; i < 32; ++i) {
++        if (loads.Generic(i)) mask |= u32{1} << i;
++    }
++    return mask;
++}
++
+ struct ProgramEntry {
+     bool ok = false;
+     std::string error;
+     struct Stage {
+@@ -1249,8 +1258,9 @@
+         u64 data = 0; ///< NVN shader data address
+         std::vector<u32> spirv; ///< kept for debug dumps
+         u64 constants = 0; ///< hardware cbuf 1: the compiler's literal constants
+         bool far_plane = false; ///< vertex stage with Position.z = Position.w (sky domes): drawn with depth range [1, 1]
++        u32 vertex_inputs = 0; ///< one bit per generic attribute read by VertexB
+         VkShaderModule module_xfb = VK_NULL_HANDLE; ///< kart-recomp: vertex stage with its position captured (object motion)
+         u32 code_size = 0;     ///< recorder only: size at +4 of the prefix, 0 when unknown
+         std::string code_sha1; ///< recorder only: of [data + 0x30, data + 0x30 + code_size) as translated
+         size_t module_token = KartRecomp::LowSpec::ShaderModuleReuse<VkShaderModule, u32>::Uncached;
+@@ -3697,12 +3707,10 @@
+         }
+         std::array<s32, 16> stream_binding;
+         stream_binding.fill(-1);
+         s32 zero_binding = -1;
+-        for (u32 i = 0; i < 32; ++i) {
+-            if (!vs.info.loads.Generic(i)) {
+-                continue;
+-            }
++        for (u32 inputs = vs.vertex_inputs; inputs; inputs &= inputs - 1) {
++            const u32 i = static_cast<u32>(std::countr_zero(inputs));
+             const u32 word = i < st.attribs.size() ? st.attribs[i] : 0;
+             const u32 stream = word & 0x1F;
+             const u32 offset = (word >> 7) & 0x3FFF;
+             // The format field is wider than 6 bits: packed normals use
+@@ -3734,9 +3742,9 @@
+     // Bounded cache shared by pipeline prebuild and recording; no Vulkan handles
+     // or guest pointers are retained. A hash selects a slot, never proves equality.
+     struct VertexLayoutEntry {
+         bool valid = false;
+-        std::bitset<512> loads;
++        u32 vertex_inputs = 0;
+         std::vector<u32> attribs, streams;
+         VertexLayout layout;
+     };
+
+@@ -3763,12 +3771,12 @@
+         };
+         mix(st.attribs);
+         mix(st.streams);
+         auto& entry = vertex_layout_cache[(hash ^ (hash >> 32)) & (vertex_layout_cache.size() - 1)];
+-        if (!entry.valid || entry.loads != vs.info.loads.mask ||
++        if (!entry.valid || entry.vertex_inputs != vs.vertex_inputs ||
+             entry.attribs != st.attribs || entry.streams != st.streams) {
+             entry.valid = false;
+-            entry.loads = vs.info.loads.mask;
++            entry.vertex_inputs = vs.vertex_inputs;
+             entry.attribs.assign(st.attribs.begin(), st.attribs.end());
+             entry.streams.assign(st.streams.begin(), st.streams.end());
+             ComputeVertexLayoutInto(vs, st, entry.layout);
+             entry.valid = true;
+@@ -4597,8 +4605,11 @@
+                 entry.error = "vkCreateShaderModule failed";
+                 return entry;
+             }
+             entry.stages.push_back({t.stage, module, t.info, t.data, {}, ConstantsAddress(t.data)});
++            if (t.stage == Shader::Stage::VertexB) {
++                entry.stages.back().vertex_inputs = VertexInputMask(t.info.loads);
++            }
+             entry.stages.back().module_token = module_token;
+             entry.stages.back().far_plane = t.far_plane;
+             if (t.far_plane && KartRe::Enabled()) KartRe::Log("far-plane vertex shader {:x}", t.data);
+             if (record) {
