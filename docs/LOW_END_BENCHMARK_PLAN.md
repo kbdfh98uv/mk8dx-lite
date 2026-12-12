@@ -201,8 +201,11 @@ budget or missing duration data. Old captures can still be compared without
 the gate and show unknown sampler cost. These durations are wall-clock
 read times, not sampler CPU usage or proof that it did not affect pacing.
 Run a sampler-off pacing control if the margin is small. A window needs at
-least three complete samples. Do not compare a faster-sampled peak to a
-slower-sampled one. The report shows the requested sampler sleep interval
+least three complete samples. A read with a known duration that ends after the
+window does not contribute to RAM, CPU or GPU figures; it still contributes to
+the sampler overhead check. The report counts these reads separately as
+`boundary_samples_skipped`. Legacy reads without duration are assigned to
+the window by start time. Do not compare a faster-sampled peak to a slower-sampled one. The report shows the requested sampler sleep interval
 and the median/maximum observed gap between samples within each window.
 `--interval` is a sleep after a sample, not a guarantee of exact spacing.
 Both RAM-only and timeline A/B reject different recorded sleep intervals.

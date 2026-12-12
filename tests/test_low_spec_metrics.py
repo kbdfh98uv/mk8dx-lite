@@ -292,6 +292,35 @@ class MetricsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'sampler p95 8 ms exceeds 7'):
                 metrics.timeline(present, resources, 10, 210, .75, max_sampler_p95_ms=7)
 
+    def test_resource_read_crossing_finish_marker_cannot_set_peak(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present, resources = self.matched_capture(Path(tmp), 0, fast=False)
+            # Read 8 begins at 3.8 s but ends past the 4.0 s marker.
+            self.write_sampler_cost(resources, [4]*8 + [250, 4, 4])
+            rows = [json.loads(line) for line in resources.read_text().splitlines()]
+            rows[8]['memory']['pss_kib'] = 9000
+            rows[8]['memory']['swap_pss_kib'] = 500
+            rows[8]['engine_cpu']['ticks'] += 700
+            rows[8]['gpu']['clients'][0]['counters']['drm-resident-memory'] = '144 MiB'
+            resources.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            drm = ('i915', None, 'drm-resident-memory')
+            report = metrics.timeline(present, resources, 10, 210, .75, drm=drm)['resources']
+            self.assertEqual(report['samples'], 7)
+            self.assertEqual(report['boundary_samples_skipped'], 1)
+            self.assertEqual(report['peak_pss_kib'], 3000)
+            self.assertEqual(report['peak_swap_pss_kib'], 0)
+            self.assertEqual(report['engine_cpu_avg_cores'], 2)
+            self.assertEqual(report['drm_memory']['peak_bytes'], 96*1024**2)
+            self.assertEqual(report['sampler']['p95_ms'], 250)
+            with self.assertRaisesRegex(ValueError, 'sampler p95 250 ms exceeds'):
+                metrics.timeline(present, resources, 10, 210, .75, max_sampler_p95_ms=80)
+            with self.assertRaisesRegex(ValueError, 'incomplete capture window'):
+                metrics.timeline(present, resources, 10, 210, .65)
+            self.write_sampler_cost(resources, [4]*8 + [200, 4, 4])
+            at_finish = metrics.timeline(present, resources, 10, 210, .75)['resources']
+            self.assertEqual(at_finish['boundary_samples_skipped'], 0)
+            self.assertEqual(at_finish['peak_pss_kib'], 9000)
+
     def test_sampler_gate_rejects_incomplete_costs_and_applies_to_each_repetition(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

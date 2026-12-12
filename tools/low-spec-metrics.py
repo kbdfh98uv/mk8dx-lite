@@ -380,6 +380,7 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
         raise ValueError('invalid capture window or maximum gap')
     pss, swap, available, sample_ms = [], [], [], []
     sample_gaps = []
+    sample_starts = boundary_samples_skipped = 0
     sleeps = set()
     missing_sleep = False
     previous, covered_until = None, start
@@ -408,6 +409,17 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                 previous = t
                 if not start <= t < end:
                     continue
+                sample_starts += 1
+                if 'sample_ms' in row:
+                    cost = row['sample_ms']
+                    if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+                        raise ValueError('invalid sampler duration')
+                    # The overhead gate still sees this read, but a read that
+                    # straddles the end cannot contribute RAM/CPU/DRM values.
+                    sample_ms.append(cost)
+                    if t + cost / 1000 > end + 1e-9:  # tolerate float rounding at the marker
+                        boundary_samples_skipped += 1
+                        continue
                 if t - covered_until > max_gap:
                     raise ValueError('gap in capture window')
                 if pss:
@@ -421,11 +433,6 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                         raise ValueError('sampler sleep interval changes inside the capture window')
                 else:
                     missing_sleep = True
-                if 'sample_ms' in row:
-                    cost = row['sample_ms']
-                    if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
-                        raise ValueError('invalid sampler duration')
-                    sample_ms.append(cost)
                 memory = row['memory']
                 keys = ('processes', 'missing', 'pss_kib', 'swap_pss_kib', 'mem_available_kib')
                 if any(type(memory[k]) is not int or memory[k] < 0 for k in keys):
@@ -461,14 +468,15 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                 raise ValueError(f'{path}:{line_number}: {exc}') from exc
     if len(pss) < 3 or end - covered_until > max_gap:
         raise ValueError(f'{path}: insufficient samples or incomplete capture window')
-    result = dict(samples=len(pss), median_pss_kib=statistics.median(pss), peak_pss_kib=max(pss),
+    result = dict(samples=len(pss), boundary_samples_skipped=boundary_samples_skipped,
+                  median_pss_kib=statistics.median(pss), peak_pss_kib=max(pss),
                   peak_swap_pss_kib=max(swap), min_host_available_kib=min(available))
     if sleeps and missing_sleep:
         raise ValueError(f'{path}: incomplete sampler sleep metadata inside the capture window')
     result['sampling_cadence'] = dict(requested_sleep_s=next(iter(sleeps), None),
                                       observed_median_gap_s=statistics.median(sample_gaps),
                                       observed_max_gap_s=max(sample_gaps))
-    if len(sample_ms) == len(pss):
+    if len(sample_ms) == sample_starts:
         ranked = sorted(sample_ms)
         result['sampler'] = dict(median_ms=statistics.median(ranked),
                                  p95_ms=ranked[math.ceil(.95 * len(ranked)) - 1],
@@ -616,6 +624,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, texture_
                                 texture_batch_activity=run['present'].get('texture_batch_activity'),
                                 resource_window_s=run['resource_window_s'],
                                 resource_samples=run['resources']['samples'],
+                                boundary_samples_skipped=run['resources']['boundary_samples_skipped'],
                                 sampling_cadence=run['resources']['sampling_cadence'],
                                 sampler=run['resources']['sampler'],
                                 engine_cpu_sampled_s=run['resources']['engine_cpu_sampled_s'])
