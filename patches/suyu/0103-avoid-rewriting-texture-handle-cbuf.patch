@@ -1,0 +1,48 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -449,6 +449,28 @@
+ constexpr u32 kTextureHandleBase = 0x20;
+ constexpr u32 TextureSlot(u32 cbuf_offset) {
+     return cbuf_offset >= kTextureHandleBase ? (cbuf_offset - kTextureHandleBase) / 8 : 0xFFFF;
++}
++
++void WriteTextureHandleCbuf(u8* dst, size_t bytes, const std::array<u64, 32>& handles) {
++    if (bytes < kTextureHandleBase + sizeof(u64)) {
++        std::memset(dst, 0, bytes);
++        return;
++    }
++    const size_t count = std::min(handles.size(), (bytes - kTextureHandleBase) / sizeof(u64));
++    const size_t payload = count * sizeof(u64);
++    std::memset(dst, 0, kTextureHandleBase);
++    // Fixed-size pair copies keep short tables on the inline path.
++    if (payload > sizeof(handles) / 2) {
++        std::memcpy(dst + kTextureHandleBase, handles.data(), payload);
++    } else {
++        size_t i = 0;
++        for (; i + 1 < count; i += 2)
++            std::memcpy(dst + kTextureHandleBase + i * sizeof(u64), handles.data() + i, 2 * sizeof(u64));
++        if (i < count)
++            std::memcpy(dst + kTextureHandleBase + i * sizeof(u64), handles.data() + i, sizeof(u64));
++    }
++    const size_t end = kTextureHandleBase + payload;
++    if (end < bytes) std::memset(dst + end, 0, bytes - end);
+ }
+
+ /// Shader stage -> NVN stage index used by BindUniformBuffer / BindTexture.
+@@ -5746,12 +5768,10 @@
+                     // cbuf 2 holds texture handles, one 8-byte handle per NVN slot.
+                     off = Allocate(size, ubo_align);
+                     if (off) {
+-                        std::memset(ring_ptr + *off, 0, size);
+                         if (cb.index == 2) {
+-                            auto* h = reinterpret_cast<u64*>(ring_ptr + *off + kTextureHandleBase);
+-                            for (u32 s = 0; s < 32 && kTextureHandleBase + s * 8 + 8 <= size; ++s) {
+-                                h[s] = st.textures[nvn_stage][s];
+-                            }
++                            WriteTextureHandleCbuf(ring_ptr + *off, size, st.textures[nvn_stage]);
++                        } else {
++                            std::memset(ring_ptr + *off, 0, size);
+                         }
+                         if (cb.index == 0 && nvn_stage < 5) {
+                             // Driver cbuf 0 of graphics stages: storage buffer descriptors

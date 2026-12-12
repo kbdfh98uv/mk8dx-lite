@@ -102,7 +102,19 @@ def main():
         apply('native-upscale-pass-classification.patch', (patches / '0100-coalesce-upscale-pass-classification.patch').read_text())
         apply('native-early-ui-targets.patch', (patches / '0101-inline-early-ui-target-references.patch').read_text())
         apply('native-precompile-memory.patch', (patches / '0102-release-precompile-stage-memory.patch').read_text())
+        apply('native-texture-handle-cbuf.patch', (patches / '0103-avoid-rewriting-texture-handle-cbuf.patch').read_text())
         source = (root / RENDERER).read_text()
+        texture_base = source.index('constexpr u32 kTextureHandleBase')
+        texture_cbuf = source.index('void WriteTextureHandleCbuf(', texture_base)
+        texture_end = source.index('/// Shader stage -> NVN stage index', texture_cbuf)
+        (root / 'native_texture_handle_cbuf.inc').write_text(
+            source[texture_base:source.index('\n', texture_base)+1] + source[texture_cbuf:texture_end])
+        assert source.count('WriteTextureHandleCbuf(') == 2
+        cbuf_exe = root / 'native_texture_handle_cbuf_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root), str(ROOT / 'tests/native_texture_handle_cbuf_fixture.cpp'),
+                        '-o', str(cbuf_exe)], check=True)
+        subprocess.run([str(cbuf_exe)], check=True)
         precompile_begin = source.index('    int Precompile(')
         precompile_end = source.index('    ~VulkanShadowBackend()', precompile_begin)
         precompile = source[precompile_begin:precompile_end]
