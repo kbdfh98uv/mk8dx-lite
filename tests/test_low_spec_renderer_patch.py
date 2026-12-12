@@ -165,6 +165,29 @@ def main():
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(view_test), '-o', str(view_exe)], check=True)
         subprocess.run([str(view_exe)], check=True)
+        apply('skip-empty-predecode-cache.patch',
+              (patches / '0110-skip-empty-predecode-cache-lookups.patch').read_text())
+        predecode_source = (root / RENDERER).read_text()
+        def predecode_region(src, start, stop):
+            begin = src.index(start, src.index('    void PrefetchTextures('))
+            return src[begin:src.index(stop, begin)]
+        markers = ('    SampledTexture UploadTextureInner(', '    // ---')
+        batch_end = '            const auto t1 = std::chrono::steady_clock::now();'
+        base_upload = predecode_region(view_source, *markers).replace(
+            'UploadTextureInner', 'UploadTextureReference')
+        new_upload = predecode_region(predecode_source, *markers)
+        # The enabled branch retains the exact cache calls and decode order.
+        base_batch = predecode_region(view_source, '            size_t missing = 0;', batch_end)
+        new_batch = predecode_region(predecode_source, '            // With no background workers', batch_end)
+        cache_fixture = (ROOT / 'tests/native_predecode_fastpath_fixture.cpp').read_text()
+        cache_test = root / 'native_predecode_fastpath_test.cpp'
+        cache_test.write_text(cache_fixture.replace('/* EXACT_UPLOAD_BOTH */', base_upload + new_upload)
+                              .replace('/* EXACT_BATCH_BOTH */',
+                                       'if constexpr (candidate) {\n' + new_batch + '} else {\n' + base_batch + '}'))
+        cache_exe = root / 'native_predecode_fastpath_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-pthread', str(cache_test), '-o', str(cache_exe)], check=True)
+        subprocess.run([str(cache_exe)], check=True)
         swizzle_begin = source.index("                    // The texture's own channel swizzle")
         swizzle_end = source.index('                    const VkImageView view = SampleViewFor(', swizzle_begin)
         swizzle = source[swizzle_begin:swizzle_end]
@@ -1486,7 +1509,7 @@ int main() {
                         '-Werror', '-Wno-missing-field-initializers', str(attachment_test), '-o',
                         str(root / 'render_attachment_prefix_test')], check=True)
         subprocess.run([str(root / 'render_attachment_prefix_test')], check=True)
-        assert source.count('LowSpec::RunJobs(') == 4
+        assert source.count('LowSpec::RunJobs(') == 5
         assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source
         queue = exact_block('    bool PrebuildPipelines(', '\n    }')

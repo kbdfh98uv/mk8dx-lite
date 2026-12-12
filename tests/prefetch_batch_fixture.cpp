@@ -47,6 +47,8 @@ struct DecodedTexture {
 struct SampledTexture {bool ok=true; int format=1;};
 struct Backend {
     std::vector<u64> deferred_keys;
+    std::vector<std::thread> pre_threads; // non-joinable placeholders for opted-in cache tests
+    size_t cache_probes = 0;
     std::map<u64,SampledTexture> sampled;
     std::vector<u64> order;
     std::array<std::atomic<unsigned>,256> decoded{};
@@ -67,6 +69,7 @@ struct Backend {
     size_t PayloadBytes(const Tegra::Texture::TICEntry& t) const { return stress ? t.guest : 257; }
     bool Hit(u64 id) const {return scenario==1 || (scenario==2 && id%3==0);}
     bool TakePredecoded(u64 key,const Tegra::Texture::TICEntry& tic,DecodedTexture& out) {
+        ++cache_probes;
         assert(key==tic.id && out.output.empty());
         if(!Hit(key))return false;
         out.output.assign(PayloadBytes(tic),static_cast<unsigned char>(key)); Count(out); return true;
@@ -118,7 +121,7 @@ int main(){
         }
     }
     if (std::getenv("KARTRECOMP_TEST_BATCH_RSS")) {
-        Backend b;b.stress=true;b.scenario=2;
+        Backend b;b.stress=true;b.scenario=2;b.pre_threads.emplace_back();
         std::vector<std::pair<u64,Tegra::Texture::TICEntry>> jobs;
         for (u64 i=1;i<=12;++i) jobs.push_back({i,{i,1,16*mib}});
         b.PrefetchTextures(jobs);
@@ -143,10 +146,12 @@ int main(){
     }
     for(int mode=0;mode<3;++mode)for(unsigned n=2;n<=129;++n){
         Backend b;b.scenario=mode;
+        if (mode) b.pre_threads.emplace_back();
         std::vector<std::pair<u64,Tegra::Texture::TICEntry>> jobs;
         for(u64 i=1;i<=n;++i)jobs.push_back({i,{i}});
         b.PrefetchTextures(jobs);
         assert(b.order.size()==n&&b.sampled.size()==n&&b.deferred_keys.empty());
+        assert(b.cache_probes == (mode ? n : 0));
         for(u64 i=1;i<=n;++i){assert(b.order[i-1]==i);assert(b.decoded[i]==(b.Hit(i)?0u:1u));}
     }
 }

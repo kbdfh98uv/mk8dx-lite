@@ -1,0 +1,42 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4395,14 +4395,22 @@
+             const auto t0 = std::chrono::steady_clock::now();
+             decoded.resize(end - done);
+-            size_t missing = 0;
+-            for (size_t i = done; i < end; ++i) {
+-                have[i - done] = TakePredecoded(jobs[i].first, jobs[i].second, decoded[i - done]) ? 1 : 0;
+-                taken += have[i - done];
+-                missing += !have[i - done];
+-            }
+-            if (missing) {
+-                LowSpec::RunJobs(end - done, std::min<size_t>(count, missing), [&](size_t i) {
+-                    if (!have[i]) decoded[i] = DecodeTexture(jobs[done + i].second);
++            // With no background workers there is nothing to take from the
++            // predecode cache. Skip the lock and probe for each texture.
++            if (pre_threads.empty()) {
++                LowSpec::RunJobs(end - done, count, [&](size_t i) {
++                    decoded[i] = DecodeTexture(jobs[done + i].second);
+                 });
++            } else {
++                size_t missing = 0;
++                for (size_t i = done; i < end; ++i) {
++                    have[i - done] = TakePredecoded(jobs[i].first, jobs[i].second, decoded[i - done]) ? 1 : 0;
++                    taken += have[i - done];
++                    missing += !have[i - done];
++                }
++                if (missing) {
++                    LowSpec::RunJobs(end - done, std::min<size_t>(count, missing), [&](size_t i) {
++                        if (!have[i]) decoded[i] = DecodeTexture(jobs[done + i].second);
++                    });
++                }
+             }
+             const auto t1 = std::chrono::steady_clock::now();
+@@ -6963,5 +6971,5 @@
+     SampledTexture UploadTextureInner(const Tegra::Texture::TICEntry& tic) {
+         DecodedTexture d;
+-        if (!TakePredecoded(TicKey(tic), tic, d)) d = DecodeTexture(tic);
++        if (pre_threads.empty() || !TakePredecoded(TicKey(tic), tic, d)) d = DecodeTexture(tic);
+         return CreateTexture(tic, d);
+     }
