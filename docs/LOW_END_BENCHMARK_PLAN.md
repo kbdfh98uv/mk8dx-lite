@@ -144,6 +144,17 @@ Add `--cpu` to compare average CPU demand for the engine process, excluding chil
 
 For A/B comparison, run `tools/low-spec-metrics.py compare --baseline BASE1.json BASE2.json BASE3.json BASE4.json BASE5.json --candidate FORK1.json FORK2.json FORK3.json FORK4.json FORK5.json` on the individual `present` summaries. When supplied by every run, p95/p99 durations are compared in milliseconds (lower is better). Regenerate older summaries before mixing them with newer ones. Non-overlap is a screening signal, not proof of significance or whole-project hardware certification.
 
+The resource and timeline reports also show `host_memory_pressure` from
+[Linux PSI](https://docs.kernel.org/accounting/psi.html) per run. `some_ms` is
+the time when at least one task was stalled on memory; `full_ms` is the time
+when all non-idle tasks were stalled on memory. The totals use only complete
+reads between the selected markers, and `sampled_s` is the span between the
+first and last accepted sample starts, not the entire race window. If the
+kernel doesn't expose both counters throughout, or a counter resets, the
+field is null, not zero. This is system-wide context, separate from the game's
+PSS and host swap I/O; it neither identifies the stalled process nor ranks
+the builds. Recording these totals requires no extra sampler reads.
+
 ### Joint Linux A/B: native pacing and resource pressure
 
 To compare both at once, pass the present CSV and resource JSONL from the

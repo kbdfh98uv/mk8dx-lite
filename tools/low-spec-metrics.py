@@ -397,6 +397,29 @@ def drm_engine_value(counters, counter):
     return busy, count
 
 
+def memory_pressure_totals(row):
+    """Read optional system-wide Linux PSI totals (microseconds), not rolling averages."""
+    gpu = row.get('gpu')
+    pressure = gpu.get('system_pressure') if isinstance(gpu, dict) else None
+    raw = pressure.get('memory') if isinstance(pressure, dict) else None
+    if not isinstance(raw, str):
+        return None
+    totals = {}
+    for line in raw.splitlines():
+        fields = line.split()
+        if not fields or fields[0] not in ('some', 'full'):
+            continue
+        key = fields[0]
+        values = [field.removeprefix('total=') for field in fields[1:] if field.startswith('total=')]
+        if (key in totals or len(values) != 1 or not values[0].isascii() or
+                not values[0].isdigit() or len(values[0]) > 20):
+            return None
+        totals[key] = int(values[0])
+    if totals.keys() == {'some', 'full'}:
+        return totals['some'], totals['full']
+    return None
+
+
 def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, drm=None, drm_engine=None):
     """Summarize complete resource samples within a matched capture window."""
     if not all(map(math.isfinite, (start, end, max_gap))) or not (0 <= start < end and max_gap > 0):
@@ -410,6 +433,8 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     cpu_identity = None
     first_cpu = last_cpu = None
     first_swap_io = last_swap_io = None
+    first_memory_psi = last_memory_psi = None
+    have_memory_psi = True
     swap_keys = ('pswpin_pages', 'pswpout_pages')
     swap_io_samples = 0
     drm_identity = None
@@ -485,6 +510,17 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                         first_swap_io = (t, pages)
                     last_swap_io = (t, pages)
                     swap_io_samples += 1
+                if have_memory_psi:
+                    psi = memory_pressure_totals(row)
+                    if psi is None or (last_memory_psi and
+                                       any(v < prev for v, prev in zip(psi, last_memory_psi[1]))):
+                        # Optional host context should not invalidate the core
+                        # benchmark when PSI is absent or discontinuous.
+                        have_memory_psi = False
+                    else:
+                        if first_memory_psi is None:
+                            first_memory_psi = (t, psi)
+                        last_memory_psi = (t, psi)
                 if cpu:
                     if 'engine_cpu' not in row:
                         raise ValueError('no engine CPU samples; recapture with the current sampler')
@@ -536,6 +572,13 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
         end_t, (last_in, last_out) = last_swap_io
         result['host_swap_io'] = dict(in_pages=last_in - first_in, out_pages=last_out - first_out,
                                       sampled_s=end_t - start_t)
+    result['host_memory_pressure'] = None  # not the same as observing zero stalls
+    if have_memory_psi:
+        start_t, (first_some, first_full) = first_memory_psi
+        end_t, (last_some, last_full) = last_memory_psi
+        result['host_memory_pressure'] = dict(some_ms=(last_some - first_some) / 1000,
+                                              full_ms=(last_full - first_full) / 1000,
+                                              sampled_s=end_t - start_t)
     if sleeps and missing_sleep:
         raise ValueError(f'{path}: incomplete sampler sleep metadata inside the capture window')
     result['sampling_cadence'] = dict(requested_sleep_s=next(iter(sleeps), None),
@@ -590,7 +633,8 @@ def timeline(present, resources, first, last, max_gap, *, drm=None, drm_engine=N
                 note='Use logs from the same Linux run. Samples cover the interval after the first present, not individual frames. '
                      'Frame timings exclude the interval that ends at the first marker. '
                      'Sampler duration is wall time per resource read, not CPU load or proven observer effect. '
-                     'DRM engine busy is per client and selected engine, not whole-device load.')
+                     'DRM engine busy is per client and selected engine, not whole-device load. '
+                     'Host memory pressure is system-wide, not attributable to the game.')
 
 
 def require_independent_files(paths):
@@ -642,8 +686,10 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
                   candidate_cadence=[r['sampling_cadence'] for r in b],
                   baseline_host_swap_io=[r['host_swap_io'] for r in a],
                   candidate_host_swap_io=[r['host_swap_io'] for r in b],
+                  baseline_host_memory_pressure=[r['host_memory_pressure'] for r in a],
+                  candidate_host_memory_pressure=[r['host_memory_pressure'] for r in b],
                   note='Match capture start, interval, game phase and host load; CPU excludes child processes. '
-                       'Host swap I/O is context, not attributable to the game.')
+                       'Host swap I/O and memory pressure are context, not attributable to the game.')
     if cpu:
         result['baseline_cpu_sampled_s'] = [r['engine_cpu_sampled_s'] for r in a]
         result['candidate_cpu_sampled_s'] = [r['engine_cpu_sampled_s'] for r in b]
@@ -710,6 +756,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                                 sampling_cadence=run['resources']['sampling_cadence'],
                                 sampler=run['resources']['sampler'],
                                 host_swap_io=run['resources']['host_swap_io'],
+                                host_memory_pressure=run['resources']['host_memory_pressure'],
                                 drm_engine=run['resources'].get('drm_engine'),
                                 engine_cpu_sampled_s=run['resources']['engine_cpu_sampled_s'])
                            for run in runs]
@@ -721,7 +768,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                      'Verify matching race markers, settings and fidelity. CPU excludes children. '
                      'Resource peaks are sampled; do not add DRM memory to PSS. '
                      'DRM engine busy is per client and selected engine, not whole-device load. '
-                     'Host swap I/O is context, not attributable to the game.')
+                     'Host swap I/O and memory pressure are context, not attributable to the game.')
 
 
 def timeline_args(command, *, common_range_required=True):
