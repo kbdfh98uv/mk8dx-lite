@@ -1,0 +1,66 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1543,6 +1543,9 @@
+             }
+         }
+
++        // Nothing uses the parsing-only keys once the list is complete.
++        decltype(program_by_key){}.swap(program_by_key);
++
+         // The stages' code from the game files: each file read once (Yaz0-decoded, as are the streams inside it), each code kept
+         // under its SHA-1 when that is the recorded one.
+         using CodeRef = std::tuple<std::string, u64, u32, std::string>; // path, offset, size, SHA-1
+@@ -1552,12 +1555,17 @@
+                 if (p.resolved) by_file[r.path.substr(0, r.path.find('@'))].emplace(r.path, r.offset, r.size, r.sha1);
+             }
+         }
+-        const std::vector<std::pair<std::string, std::set<CodeRef>>> files(by_file.begin(), by_file.end());
++        // The ordered map outlives the joined readers. Index its entries
++        // without copying every path, set node and shader hash.
++        std::vector<const decltype(by_file)::value_type*> files;
++        files.reserve(by_file.size());
++        for (const auto& entry : by_file) files.push_back(&entry);
+         std::mutex code_mutex;
+         std::unordered_map<std::string, std::vector<u8>> codes;
+         std::atomic<size_t> files_done{0}, files_missing{0}, code_mismatches{0};
+-        run_workers(files.size(), [&](size_t i) {
+-            const auto& [file, refs] = files[i];
++        const size_t file_count = files.size();
++        run_workers(file_count, [&](size_t i) {
++            const auto& [file, refs] = *files[i];
+             std::vector<u8> bytes = read_romfs(file);
+             if (bytes.empty()) {
+                 // an exefs file logs its own line (ReadNsoSegments)
+@@ -1588,8 +1596,10 @@
+                 std::scoped_lock lock{code_mutex};
+                 codes.try_emplace(sha1, src->begin() + begin, src->begin() + begin + size);
+             }
+-            progress(0, 100, "shaders", ++files_done, files.size());
++            progress(0, 100, "shaders", ++files_done, file_count);
+         });
++        decltype(files){}.swap(files);
++        by_file.clear();
+
+         // Programs, translated from that code laid out as in game: each stage at its own address, its 0x30-byte prefix holding
+         // the marker and the code size the game writes there (StageCodeSize), the code after it.
+@@ -1631,6 +1641,10 @@
+             }
+             progress(100, 300, "programs", ++programs_done, builds.size());
+         });
++        // Translation has joined; Vulkan pipeline creation uses ProgramEntry,
++        // not the decoded stage blobs or the job index.
++        decltype(codes){}.swap(codes);
++        decltype(builds){}.swap(builds);
+
+         // Pipelines. Motion variants need the program's motion layout, made here: GetMotionPipeline is not thread-safe.
+         for (Pipe& pipe : pipes) {
+@@ -1690,7 +1704,7 @@
+         const std::string details = fmt::format(
+             "precompile details: {} lines ({} unreadable), {} programs listed, {} game files ({} missing), {} codes not matching, {} texture "
+             "type conflicts, internal pipelines failed:{}, cache {} bytes at {}",
+-            pipes.size() + bad_lines, bad_lines, listed.size(), files.size(), files_missing.load(), code_mismatches.load(),
++            pipes.size() + bad_lines, bad_lines, listed.size(), file_count, files_missing.load(), code_mismatches.load(),
+             type_conflicts, internal_failed.empty() ? " none" : internal_failed, ec ? 0 : cache_bytes,
+             Common::FS::PathToUTF8String(PipelineCachePath()));
+         const std::string summary = fmt::format("precompile: {} programs, {} pipelines ({} failed, {} skipped), {:.1f} s",

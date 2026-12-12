@@ -101,7 +101,29 @@ def main():
         apply('native-pipeline-cache-close.patch', (patches / '0099-preserve-pipeline-cache-on-write-failure.patch').read_text())
         apply('native-upscale-pass-classification.patch', (patches / '0100-coalesce-upscale-pass-classification.patch').read_text())
         apply('native-early-ui-targets.patch', (patches / '0101-inline-early-ui-target-references.patch').read_text())
+        apply('native-precompile-memory.patch', (patches / '0102-release-precompile-stage-memory.patch').read_text())
         source = (root / RENDERER).read_text()
+        precompile_begin = source.index('    int Precompile(')
+        precompile_end = source.index('    ~VulkanShadowBackend()', precompile_begin)
+        precompile = source[precompile_begin:precompile_end]
+        index_begin = precompile.index('        std::vector<const decltype(by_file)::value_type*> files;')
+        index_end = precompile.index('        std::mutex code_mutex;', index_begin)
+        index_read = precompile.index('            const auto& [file, refs] = *files[i];', index_end)
+        index_free = precompile.index('        decltype(files){}.swap(files);', index_read)
+        walk_end = precompile.index('        by_file.clear();', index_free) + len('        by_file.clear();\n')
+        (root / 'native_precompile_index.inc').write_text(precompile[index_begin:index_end])
+        (root / 'native_precompile_walk.inc').write_text(
+            precompile[index_read:precompile.index('\n', index_read)+1])
+        (root / 'native_precompile_release.inc').write_text(precompile[index_free:walk_end])
+        assert precompile.index('run_workers(file_count,') < index_read < index_free
+        assert (precompile.index('run_workers(builds.size(),') < precompile.index('decltype(codes){}.swap(codes);')
+                < precompile.index('run_workers(pipes.size(),'))
+        assert 'listed.size(), file_count, files_missing.load()' in precompile
+        precompile_exe = root / 'native_precompile_memory_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra',
+                        '-Werror', '-pthread', '-I', str(root), '-I', str((root / HEADER).parent),
+                        str(ROOT / 'tests/native_precompile_memory_fixture.cpp'), '-o', str(precompile_exe)], check=True)
+        subprocess.run([str(precompile_exe)], check=True)
         diagnostics_begin = source.index('    static bool FirstGraphicsDiagnostic(')
         diagnostics_end = source.index('    /// Bump allocation', diagnostics_begin)
         (root / 'native_graphics_diagnostic_keys.inc').write_text(source[diagnostics_begin:diagnostics_end])
