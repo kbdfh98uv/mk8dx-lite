@@ -128,6 +128,26 @@ def main():
                         '-Werror', '-I', str(root), str(ROOT / 'tests/native_vertex_input_mask_fixture.cpp'),
                         '-o', str(vertex_exe)], check=True)
         subprocess.run([str(vertex_exe)], check=True)
+        apply('native-storage-uniform-write.patch', (patches / '0107-precompute-storage-uniform-write.patch').read_text())
+        storage_source = (root / RENDERER).read_text()
+        types_begin = storage_source.index('constexpr u32 kNoFallbackUniformWrite')
+        types_end = storage_source.index('\n};', types_begin) + len('\n};')
+        append_begin = storage_source.index('    static void AppendProgramBindings(')
+        append_end = storage_source.index('\n    }', append_begin) + len('\n    }')
+        read_begin = storage_source.index('                    const u64 uniform_offset = writes[d.fallback_uniform_write]')
+        read_end = storage_source.index('\n                }', read_begin)
+        (root / 'native_storage_uniform_types.inc').write_text(storage_source[types_begin:types_end] + '\n')
+        (root / 'native_storage_uniform_append.inc').write_text(storage_source[append_begin:append_end] + '\n')
+        (root / 'native_storage_uniform_read.inc').write_text(
+            'if (d.fallback_uniform_write != kNoFallbackUniformWrite) {\n' +
+            storage_source[read_begin:read_end] + '\n}\n')
+        assert 'w.dstBinding = static_cast<u32>(writes.size());' in storage_source
+        assert 'draw_cbuf_ring' not in storage_source
+        storage_exe = root / 'native_storage_uniform_write_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root), str(ROOT / 'tests/native_storage_uniform_write_fixture.cpp'),
+                        '-o', str(storage_exe)], check=True)
+        subprocess.run([str(storage_exe)], check=True)
         swizzle_begin = source.index("                    // The texture's own channel swizzle")
         swizzle_end = source.index('                    const VkImageView view = SampleViewFor(', swizzle_begin)
         swizzle = source[swizzle_begin:swizzle_end]

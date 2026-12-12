@@ -1,0 +1,135 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1210,11 +1210,13 @@
+ static bool FitsPredecodeBudget(u64 used, u64 incoming, u64 cap) {
+     return used <= cap && incoming <= cap - used;
+ }
+
++constexpr u32 kNoFallbackUniformWrite = ~u32{0};
++
+ struct DescriptorRef {
+     VkDescriptorType type;
+-    u32 binding;
++    u32 fallback_uniform_write; ///< for storage descriptors: prior uniform write in the same stage
+     u32 count;
+     int stage_index; ///< index into ProgramEntry::stages
+     u32 desc_index;  ///< index inside that stage's descriptor list of this type
+ };
+@@ -4489,24 +4491,40 @@
+     }
+
+     static void AppendProgramBindings(ProgramEntry& entry, std::vector<VkDescriptorSetLayoutBinding>& bindings,
+                                       const Shader::Info& info, VkShaderStageFlags stage_flag, size_t si, u32& binding) {
+-        const auto add = [&](VkDescriptorType type, const auto& list) {
++        const u32 uniform_base = binding;
++        const auto add = [&](VkDescriptorType type, const auto& list, auto fallback_write) {
+             for (u32 i = 0; i < list.size(); ++i) {
+                 bindings.push_back({binding, type, list[i].count, stage_flag, nullptr});
+                 entry.descriptors.push_back(
+-                    {type, binding, list[i].count, static_cast<int>(si), i});
++                    {type, fallback_write(list[i]), list[i].count, static_cast<int>(si), i});
+                 if (type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                     entry.draw_image_elements += list[i].count;
+                 ++binding;
+             }
+         };
+-        add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, info.constant_buffer_descriptors);
+-        add(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, info.storage_buffers_descriptors);
+-        add(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, info.texture_buffer_descriptors);
+-        add(VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, info.image_buffer_descriptors);
+-        add(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, info.texture_descriptors);
+-        add(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, info.image_descriptors);
++        const auto no_fallback = [](const auto&) { return kNoFallbackUniformWrite; };
++        add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, info.constant_buffer_descriptors, no_fallback);
++        if (!info.storage_buffers_descriptors.empty()) {
++            // Draw() emits writes in descriptor order. Record the same last
++            // matching cbuf that it would otherwise scan for on every draw.
++            std::array<u32, Shader::Info::MAX_CBUFS> uniform_writes;
++            uniform_writes.fill(kNoFallbackUniformWrite);
++            for (u32 i = 0; i < info.constant_buffer_descriptors.size(); ++i) {
++                const auto slot = info.constant_buffer_descriptors[i].index;
++                if (slot < uniform_writes.size()) uniform_writes[slot] = uniform_base + i;
++            }
++            add(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, info.storage_buffers_descriptors,
++                [&](const auto& sb) {
++                    return sb.cbuf_index < uniform_writes.size() ? uniform_writes[sb.cbuf_index]
++                                                                 : kNoFallbackUniformWrite;
++                });
++        }
++        add(VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, info.texture_buffer_descriptors, no_fallback);
++        add(VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, info.image_buffer_descriptors, no_fallback);
++        add(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, info.texture_descriptors, no_fallback);
++        add(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, info.image_descriptors, no_fallback);
+         if (!info.texture_buffer_descriptors.empty() ||
+             !info.image_buffer_descriptors.empty() || !info.image_descriptors.empty()) {
+             entry.unsupported_resources = true;
+         }
+@@ -5691,16 +5709,13 @@
+         image_infos.clear();
+         writes.reserve(prog->descriptors.size());
+         buffer_infos.reserve(prog->descriptors.size());
+         image_infos.reserve(prog->draw_image_elements);
+-        // Uniform data per (stage, hardware cbuf), kept to resolve storage buffers. The last entry for a pair is the current one.
+-        auto& cbuf_ring = draw_cbuf_ring;
+-        cbuf_ring.clear();
+         for (const auto& d : prog->descriptors) {
+             const auto& stage = prog->stages[d.stage_index];
+             const int nvn_stage = NvnStage(stage.stage);
+             VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+-            w.dstBinding = d.binding;
++            w.dstBinding = static_cast<u32>(writes.size());
+             w.descriptorCount = d.count;
+             w.descriptorType = d.type;
+             if (d.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
+                 const auto& cb = stage.info.constant_buffer_descriptors[d.desc_index];
+@@ -5855,9 +5870,8 @@
+                     KartRe::Log("shadow-draw nat vs={:#x} layer={} vp={}x{} c{} {:#x}:{}", prog->stages.front().data + 0x30,
+                                 st.depth_layer, st.viewport[2], st.viewport[3], cb.index,
+                                 st.uniforms[0][cb.index - 3].address, v);
+                 }
+-                cbuf_ring.push_back({d.stage_index, static_cast<u32>(cb.index), *off});
+                 buffer_infos.push_back({ring, *off, size});
+                 w.pBufferInfo = &buffer_infos.back();
+                 w.descriptorCount = 1;
+             } else if (d.type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
+@@ -5872,13 +5886,12 @@
+                     const auto& bound = st.storage[nvn_stage][(sb.cbuf_offset - kStorageDescriptorBase) / 16];
+                     address = bound.address;
+                     size = static_cast<u32>(bound.size);
+                     snapshot = bound.snapshot;
+-                } else if (const auto it = std::find_if(cbuf_ring.rbegin(), cbuf_ring.rend(),
+-                                                        [&](const DrawCbuf& e) { return e.stage == d.stage_index && e.cbuf == static_cast<u32>(sb.cbuf_index); });
+-                           it != cbuf_ring.rend()) {
+-                    std::memcpy(&address, ring_ptr + it->offset + sb.cbuf_offset, 8);
+-                    std::memcpy(&size, ring_ptr + it->offset + sb.cbuf_offset + 8, 4);
++                } else if (d.fallback_uniform_write != kNoFallbackUniformWrite) {
++                    const u64 uniform_offset = writes[d.fallback_uniform_write].pBufferInfo->offset;
++                    std::memcpy(&address, ring_ptr + uniform_offset + sb.cbuf_offset, 8);
++                    std::memcpy(&size, ring_ptr + uniform_offset + sb.cbuf_offset + 8, 4);
+                 }
+                 const u64 bytes = std::clamp<u64>(size, 16, 1u << 20);
+                 std::optional<u64> off;
+                 if (snapshot && current_frame && snapshot - 1 + size <= current_frame->snapshot.size()) {
+@@ -11967,21 +11980,15 @@
+     StreamCopyPool upload_stream; ///< render thread: deferred vertex uploads (UploadGpu defer), finished by FlushUploads
+     u64 upload_cache_hits = 0;
+     std::unordered_map<std::string, VkDescriptorSet> descriptor_cache;
+     // Scratch for Draw(), which runs for every draw of every frame: these keep their capacity, so a draw allocates nothing.
+-    struct DrawCbuf {
+-        int stage;
+-        u32 cbuf;
+-        u64 offset;
+-    };
+     VertexLayout draw_layout;
+     std::array<VertexLayoutEntry, 64> vertex_layout_cache;
+     std::vector<VkBuffer> draw_vb_buffers;
+     std::vector<VkDeviceSize> draw_vb_offsets;
+     std::vector<VkWriteDescriptorSet> draw_writes;
+     std::vector<VkDescriptorBufferInfo> draw_buffer_infos;
+     std::vector<VkDescriptorImageInfo> draw_image_infos;
+-    std::vector<DrawCbuf> draw_cbuf_ring;
+     std::string draw_descriptor_key;
+     std::string last_push_descriptor_key, push_descriptor_scratch;
+     std::string draw_pipeline_key;
+     u64 descriptor_cache_hits = 0;
