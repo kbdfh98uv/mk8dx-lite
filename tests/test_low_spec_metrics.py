@@ -108,7 +108,7 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual((row['elapsed_s'], row['sample_ms']), (.1, 5))
             self.assertEqual(row['sampler_sleep_s'], 1)
             self.assertEqual(row['memory']['pss_kib'], 200)
-            self.assertEqual(row['engine_cpu'], dict(pid=10, start_ticks=123, ticks=23,
+            self.assertEqual(row['engine_cpu'], dict(pid=10, start_ticks=123, ticks=23, user_ticks=16, system_ticks=7,
                                                     ticks_per_second=os.sysconf('SC_CLK_TCK')))
             clients = row['gpu']['clients']
             self.assertEqual(len(clients), 1)
@@ -119,7 +119,7 @@ class MetricsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp)
             output = proc / 'capture.jsonl'
-            with patch.object(metrics, 'process_stat', side_effect=[(23, 0), (23, 0), (24, 0)]), \
+            with patch.object(metrics, 'process_stat', side_effect=[(23, 0, 0), (23, 0, 0), (24, 0, 0)]), \
                  patch.object(metrics, 'descendants', return_value={10}), \
                  patch.object(metrics, 'sample', return_value={}), \
                  patch.object(metrics, 'gpu_sample', return_value={}):
@@ -184,6 +184,7 @@ class MetricsTests(unittest.TestCase):
             report = metrics.compare_resources(a, b, 1, 5, 1.5, cpu=True)
             self.assertEqual(report['metrics']['engine_cpu_avg_cores']['delta_cores'], -1)
             self.assertEqual(report['baseline_cpu_sampled_s'], [3, 3, 3])
+            self.assertEqual(report['baseline_cpu_modes'], [None] * 3)
             p = cpu_run('bad', 1)
             rows = [json.loads(line) for line in p.read_text().splitlines()]
             for change in ({'start_ticks': 999}, {'ticks': 0}, {'pid': 21}):
@@ -195,6 +196,28 @@ class MetricsTests(unittest.TestCase):
             p = self.resource_file(root / 'old', 1000)
             with self.assertRaisesRegex(ValueError, 'no engine CPU samples'):
                 metrics.resource_stats(p, 1, 5, 1.5, cpu=True)
+
+    def test_cpu_mode_counters_use_complete_window_and_degrade_to_aggregate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self.resource_file(Path(tmp) / 'modes.jsonl', 4096)
+            rows = [json.loads(line) for line in p.read_text().splitlines()]
+            for i, row in enumerate(rows):
+                row['engine_cpu'] = dict(pid=10, start_ticks=90, ticks_per_second=100,
+                                         user_ticks=100 + i * 125, system_ticks=200 + i * 25,
+                                         ticks=300 + i * 150)
+            rows[0]['engine_cpu'].pop('user_ticks')  # outside the window
+            for change in (None, {'user_ticks': None}, {'user_ticks': True}, {'system_ticks': 100},
+                           {'user_ticks': 50, 'system_ticks': 700}):  # user counter drops but sum holds
+                changed = dict(rows[3]['engine_cpu'])
+                if change:
+                    changed.update(change)
+                p.write_text(''.join(json.dumps(row) + '\n' for row in
+                                     rows[:3] + [rows[3] | {'engine_cpu': changed}] + rows[4:]))
+                with self.subTest(change=change):
+                    report = metrics.resource_stats(p, 1, 5, 1.5, cpu=True)
+                    self.assertEqual(report['engine_cpu_avg_cores'], 1.5)
+                    self.assertEqual(report['engine_cpu_modes'], None if change else
+                                     dict(user_avg_cores=1.25, system_avg_cores=.25))
 
     def test_resource_comparison_rejects_nonindependent_captures(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -436,6 +459,11 @@ class MetricsTests(unittest.TestCase):
             for i, (present, resources) in enumerate(paths):
                 self.write_host_swap(resources, [(j * i, 200 + j * 2) for j in range(11)])
                 self.write_memory_psi(resources, [(j * i * 1000, j * 500) for j in range(11)])
+                rows = [json.loads(line) for line in resources.read_text().splitlines()]
+                for j, row in enumerate(rows):
+                    cpu = row['engine_cpu']
+                    cpu.update(system_ticks=10 * j, user_ticks=cpu['ticks'] - 10 * j)
+                resources.write_text(''.join(json.dumps(row) + '\n' for row in rows))
                 cmd += ['--candidate' if i >= 3 else '--baseline', str(present), str(resources)]
             report = json.loads(subprocess.check_output(cmd, text=True))
             self.assertEqual(report['frame_range'], [10, 210])
@@ -448,6 +476,10 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(report['resources']['drm_peak_bytes']['delta_bytes'], -(32 << 20))
             self.assertEqual(report['runs']['baseline'][0]['resource_samples'], 8)
             self.assertEqual(report['runs']['candidate'][0]['resource_samples'], 6)
+            for label, expected_user in (('baseline', 1.8), ('candidate', .8)):
+                modes = report['runs'][label][0]['engine_cpu_modes']
+                self.assertAlmostEqual(modes['user_avg_cores'], expected_user)
+                self.assertAlmostEqual(modes['system_avg_cores'], .2)
             self.assertEqual(report['runs']['candidate'][0]['host_swap_io'],
                              dict(in_pages=15, out_pages=10, sampled_s=2.5))
             self.assertEqual(report['runs']['candidate'][0]['host_memory_pressure'],
