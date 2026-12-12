@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
+#include <span>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -139,6 +140,25 @@ int main() {
         s.FindUpscalePoint(MakeFrame(commands, screen));
         assert(!s.frame_has_scene && s.multi_view && s.ui_key && std::get<1>(*s.ui_key) == tm.offset);
         CheckScratch(s);
+    }
+    for (const unsigned n : {1u, 8u, 9u, 16u, 17u, 33u}) {
+        std::vector<Command> commands;
+        const TextureDesc target = Tex(1920, 61, 1000 + n - 1);
+        for (unsigned i = 0; i < n; ++i) {
+            commands.push_back(Pass(Tex(1920, 61, 1000 + i)));
+            commands.push_back(draw);
+        }
+        commands.push_back(Pass(target));  // duplicate after any spill
+        commands.push_back(draw);
+        commands.push_back(Pass(scene, true));
+        const size_t tonemap_index = commands.size();
+        commands.push_back(Pass(tm));
+        commands.push_back(Pass(target));
+        Scanner many;
+        many.FindUpscalePoint(MakeFrame(commands, screen));
+        assert(many.frame_has_scene && many.ui_key && std::get<1>(*many.ui_key) == target.offset);
+        assert(many.hud_cmd == &commands.back() && many.tm_cmd == &commands[tonemap_index]);
+        CheckScratch(many);
     }
     {
         const auto zero_width = Tex(0, 61, 501);

@@ -1,0 +1,40 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -7855,16 +7855,30 @@
+         // Race frames only clear the final image before the 3D, so they keep the usual split.
+         ui_key.reset();
+         if (last_depth != SIZE_MAX) {
+-            std::vector<ImageKey> early;
++            // The pass list is stable here. Hold references instead of copying keys,
++            // and don't allocate for the usual handful of early UI targets.
++            std::array<const ImageKey*, 8> local;
++            std::vector<const ImageKey*> overflow;
++            std::span<const ImageKey* const> early{local.data(), size_t{0}};
++            const auto is_early = [&](const std::optional<ImageKey>& k) {
++                return k && std::any_of(early.begin(), early.end(), [&](const ImageKey* x) { return *x == *k; });
++            };
+             for (size_t i = 0; i < first_depth; ++i) {
+                 const Pass& p = passes[i];
+-                if (p.tonemap_format && p.key && p.draws > 0 && std::find(early.begin(), early.end(), *p.key) == early.end())
+-                    early.push_back(*p.key);
++                if (!p.tonemap_format || p.draws == 0 || !p.key || is_early(p.key)) continue;
++                if (early.size() < local.size()) {
++                    local[early.size()] = &*p.key;
++                    early = {local.data(), early.size() + 1};
++                } else {
++                    if (overflow.empty()) {
++                        overflow.reserve(local.size() * 2);
++                        overflow.insert(overflow.end(), early.begin(), early.end());
++                    }
++                    overflow.push_back(&*p.key);
++                    early = overflow;
++                }
+             }
+             if (!early.empty()) {
+-                const auto is_early = [&](const std::optional<ImageKey>& k) {
+-                    return k && std::find(early.begin(), early.end(), *k) != early.end();
+-                };
+                 size_t cand = SIZE_MAX;
+                 for (size_t i = last_depth + 1; i < passes.size(); ++i) {
+                     const Pass& p = passes[i];
