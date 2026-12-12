@@ -43,8 +43,8 @@ public:
         /// Reads up to `size` bytes at `offset`; returns how many were read.
         virtual uint64_t ReadFile(int64_t id, uint64_t offset, void* out, uint64_t size) = 0;
         virtual bool IsDirectory(const std::string& path) = 0;
-        /// The directory's subdirectories, then its files (the SDK's RomFS order). False when it is not a directory.
-        virtual bool List(const std::string& path, std::vector<Entry>& out) = 0;
+        /// Requested entries in SDK order: subdirectories before files. False only if the path isn't a directory.
+        virtual bool List(const std::string& path, bool want_dirs, bool want_files, std::vector<Entry>& out) = 0;
     };
 
     // nn::Result values (module 2 = fs).
@@ -165,12 +165,10 @@ public:
         if (!tree) return ResultPathNotFound;
         if ((mode & 3) == 0 || (mode & ~0x80000003)) return ResultInvalidOpenMode;
         if (files.size() + dirs.size() >= max_open || next_handle == 0x0000FFFFFFFFFFFFull) return ResultTooManyOpenFiles;
-        std::vector<Tree::Entry> all;
-        if (!tree->List(rel, all)) return ResultPathNotFound;
         Dir d;
-        for (auto& e : all) {
-            if ((e.directory && (mode & 1)) || (!e.directory && (mode & 2))) d.entries.push_back(std::move(e));
-        }
+        // Ask the tree only for requested types, preserving order without a
+        // second array or names and sizes for entries that will be discarded.
+        if (!tree->List(rel, (mode & 1) != 0, (mode & 2) != 0, d.entries)) return ResultPathNotFound;
         const uint64_t h = HandleTag | ++next_handle;
         dirs[h] = std::move(d);
         *out_handle = h;

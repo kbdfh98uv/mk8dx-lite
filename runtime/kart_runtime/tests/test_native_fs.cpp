@@ -15,6 +15,7 @@ public:
     std::vector<std::string> dirs{"", "Course", "Course/Empty"};
     std::map<int64_t, std::string> open;
     int64_t next = 0;
+    size_t listed_dirs = 0, listed_files = 0;
 
     int64_t OpenFile(const std::string& p) override {
         const auto it = files.find(p);
@@ -31,15 +32,23 @@ public:
         return n;
     }
     bool IsDirectory(const std::string& p) override { return std::find(dirs.begin(), dirs.end(), p) != dirs.end(); }
-    bool List(const std::string& p, std::vector<Entry>& out) override {
+    bool List(const std::string& p, bool want_dirs, bool want_files, std::vector<Entry>& out) override {
         if (!IsDirectory(p)) return false;
         const std::string prefix = p.empty() ? "" : p + "/";
-        for (const auto& d : dirs)
-            if (!d.empty() && d.starts_with(prefix) && d.find('/', prefix.size()) == std::string::npos && d != p)
-                out.push_back({d.substr(prefix.size()), true, 0});
-        for (const auto& [f, data] : files)
-            if (f.starts_with(prefix) && f.find('/', prefix.size()) == std::string::npos)
-                out.push_back({f.substr(prefix.size()), false, data.size()});
+        if (want_dirs) {
+            for (const auto& d : dirs) {
+                ++listed_dirs;
+                if (!d.empty() && d.starts_with(prefix) && d.find('/', prefix.size()) == std::string::npos && d != p)
+                    out.push_back({d.substr(prefix.size()), true, 0});
+            }
+        }
+        if (want_files) {
+            for (const auto& [f, data] : files) {
+                ++listed_files;
+                if (f.starts_with(prefix) && f.find('/', prefix.size()) == std::string::npos)
+                    out.push_back({f.substr(prefix.size()), false, data.size()});
+            }
+        }
         return true;
     }
 };
@@ -102,9 +111,61 @@ void CheckPaths(NativeFs& fs) {
     assert(fs.Unmount(long_mount) && !fs.Handles("rom_alt_content_read_only:/Course/a.bin"));
 }
 
+void CheckDirectoryFilters() {
+    NativeFs fs;
+    auto tree = std::make_shared<FakeTree>();
+    fs.Mount("rom", tree);
+    tree->dirs = {"", "Course", "Course/B", "Course/A", "Course/A/Child"};
+    tree->files.clear();
+    for (size_t i = 0; i < 2048; ++i) {
+        tree->files.emplace("Course/file_" + std::to_string(i), std::string(i % 17, 'x'));
+    }
+    constexpr size_t chunk = 13;
+    std::vector<uint8_t> raw(NativeFs::EntrySize * chunk);
+    for (const int mode : {1, 2, 3, static_cast<int>(0x80000001u), static_cast<int>(0x80000002u),
+                           static_cast<int>(0x80000003u)}) {
+        const size_t ndir = (mode & 1) ? 2 : 0, nfile = (mode & 2) ? tree->files.size() : 0;
+        tree->listed_dirs = tree->listed_files = 0;
+        uint64_t d = 0;
+        assert(fs.OpenDirectory("rom:/Course", mode, &d) == 0);
+        assert(tree->listed_dirs == (ndir ? tree->dirs.size() : 0));
+        assert(tree->listed_files == nfile);
+        size_t index = 0;
+        auto file = tree->files.begin();
+        for (;;) {
+            int64_t got = -1;
+            assert(fs.ReadDirectory(d, raw.data(), chunk, &got) == 0 && got >= 0 && got <= static_cast<int64_t>(chunk));
+            if (!got) break;
+            for (int64_t i = 0; i < got; ++i, ++index) {
+                auto* bytes = raw.data() + static_cast<size_t>(i) * NativeFs::EntrySize;
+                const std::string name(reinterpret_cast<char*>(bytes));
+                int64_t size = -1;
+                std::memcpy(&size, bytes + 0x308, sizeof(size));
+                if (index < ndir) {
+                    // Preserve tree order, not lexical sorting of subdirectories.
+                    assert(name == (index == 0 ? "B" : "A") && bytes[0x304] == 0 && size == 0);
+                } else {
+                    assert(file != tree->files.end());
+                    assert(name == file->first.substr(7) && bytes[0x304] == 1 &&
+                           size == static_cast<int64_t>(file->second.size()));
+                    ++file;
+                }
+            }
+        }
+        assert(index == ndir + nfile);
+        fs.CloseDirectory(d);
+    }
+    uint64_t empty = 0;
+    int64_t got = -1;
+    assert(fs.OpenDirectory("rom:/Course/A", 2, &empty) == 0);
+    assert(fs.ReadDirectory(empty, raw.data(), chunk, &got) == 0 && got == 0);
+    fs.CloseDirectory(empty);
+}
+
 } // namespace
 
 int main() {
+    CheckDirectoryFilters();
     NativeFs fs;
     auto tree = std::make_shared<FakeTree>();
     fs.Mount("rom", tree);

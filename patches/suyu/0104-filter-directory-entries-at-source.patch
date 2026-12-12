@@ -1,0 +1,28 @@
+diff --git a/src/core/arm/recomp/native_fs.cpp b/src/core/arm/recomp/native_fs.cpp
+--- a/src/core/arm/recomp/native_fs.cpp
++++ b/src/core/arm/recomp/native_fs.cpp
+@@ -61,13 +61,21 @@
+     }
+     bool IsDirectory(const std::string& path) override {
+         return path.empty() || root->GetDirectoryRelative(path) != nullptr;
+     }
+-    bool List(const std::string& path, std::vector<Entry>& out) override {
++    bool List(const std::string& path, bool want_dirs, bool want_files, std::vector<Entry>& out) override {
+         const FileSys::VirtualDir dir = path.empty() ? root : root->GetDirectoryRelative(path);
+         if (!dir) return false;
+-        for (const auto& d : dir->GetSubdirectories()) out.push_back({d->GetName(), true, 0});
+-        for (const auto& f : dir->GetFiles()) out.push_back({f->GetName(), false, f->GetSize()});
++        if (want_dirs) {
++            const auto subdirs = dir->GetSubdirectories();
++            out.reserve(subdirs.size());
++            for (const auto& d : subdirs) out.push_back({d->GetName(), true, 0});
++        }
++        if (want_files) {
++            const auto files = dir->GetFiles();
++            out.reserve(out.size() + files.size());
++            for (const auto& f : files) out.push_back({f->GetName(), false, f->GetSize()});
++        }
+         return true;
+     }
+
+ private:
