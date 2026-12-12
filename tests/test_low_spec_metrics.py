@@ -643,17 +643,89 @@ class MetricsTests(unittest.TestCase):
         other = engine | {'device': '0000:00:03.0', 'client_id': '8'}
         row = {'engine_cpu': {'pid': 76}, 'gpu': {'clients': [engine, other]}}
         with self.assertRaisesRegex(ValueError, 'found 2'):
-            metrics.drm_memory_sample(row, 'i915', None, 'drm-resident-memory')
-        key, size = metrics.drm_memory_sample(row, 'i915', engine['device'], 'drm-resident-memory')
-        self.assertEqual((key, size), ((engine['device'], '7'), 1024**2))
-        self.assertEqual(metrics.drm_memory_sample(row, 'i915', engine['device'], 'drm-total-memory')[1], 2*1024**2)
-        engine['counters']['drm-resident-memory'] = '0'
-        self.assertEqual(metrics.drm_memory_sample(row, 'i915', engine['device'], 'drm-resident-memory')[1], 0)
-        engine['counters']['drm-resident-memory'] = '10 ms'
+            metrics.drm_client(row, 'i915', None)
+        client = metrics.drm_client(row, 'i915', engine['device'])
+        self.assertIs(client, engine)
+        counters = client['counters']
+        self.assertEqual(metrics.drm_memory_value(counters, 'drm-resident-memory'), 1024**2)
+        self.assertEqual(metrics.drm_memory_value(counters, 'drm-total-memory'), 2*1024**2)
+        counters['drm-resident-memory'] = '0'
+        self.assertEqual(metrics.drm_memory_value(counters, 'drm-resident-memory'), 0)
+        counters['drm-resident-memory'] = '10 ms'
         with self.assertRaisesRegex(ValueError, 'invalid units'):
-            metrics.drm_memory_sample(row, 'i915', engine['device'], 'drm-resident-memory')
+            metrics.drm_memory_value(counters, 'drm-resident-memory')
         with self.assertRaisesRegex(ValueError, 'did not report'):
-            metrics.drm_memory_sample(row, 'i915', engine['device'], 'drm-shared-memory')
+            metrics.drm_memory_value(counters, 'drm-shared-memory')
+
+    @staticmethod
+    def write_drm_engine(path, readings, capacity=None):
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for row, reading in zip(rows, readings):
+            counters = row['gpu']['clients'][0]['counters']
+            if reading is None:
+                counters.pop('drm-engine-render', None)
+            else:
+                counters['drm-engine-render'] = reading
+            if capacity is not None:
+                counters['drm-engine-capacity-render'] = capacity
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+    def test_drm_engine_busy_uses_capacity_and_keeps_high_water_during_dips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present, resources = self.matched_capture(Path(tmp), 0, fast=False)
+            readings = [f'{i*500_000_000} ns' for i in range(11)]
+            readings[4] = '1100000000 ns'
+            self.write_drm_engine(resources, readings, '2')
+            engine = ('i915', None, 'drm-engine-render')
+            memory = ('i915', None, 'drm-resident-memory')
+            result = metrics.timeline(present, resources, 10, 210, .75, drm=memory, drm_engine=engine)['resources']
+            report = result['drm_engine']
+            self.assertEqual(result['drm_memory']['peak_bytes'], 96*1024**2)
+            self.assertEqual(report['nonmonotonic_reads'], 1)
+            self.assertEqual(report['busy_ns'], 3_500_000_000)
+            self.assertEqual(report['capacity'], 2)
+            self.assertAlmostEqual(report['avg_busy_pct_of_capacity'], 50)
+
+    def test_drm_engine_refuses_missing_bad_units_and_zero_capacity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present, resources = self.matched_capture(Path(tmp), 0, fast=False)
+            engine = ('i915', None, 'drm-engine-render')
+            def run():
+                return metrics.timeline(present, resources, 10, 210, .75, drm_engine=engine)
+            with self.assertRaisesRegex(ValueError, 'did not report drm-engine-render'):
+                run()
+            for value in ('1000 us', '-1 ns', '4 ns more'):
+                self.write_drm_engine(resources, [value]*11)
+                with self.assertRaisesRegex(ValueError, 'invalid nanoseconds'):
+                    run()
+            self.write_drm_engine(resources, ['5 ns']*11)
+            self.assertEqual(run()['resources']['drm_engine']['capacity'], 1)
+            self.assertEqual(run()['resources']['drm_engine']['avg_busy_pct_of_capacity'], 0)
+            self.write_drm_engine(resources, ['5 ns']*11, '0')
+            with self.assertRaisesRegex(ValueError, 'invalid zero capacity'):
+                run()
+
+    def test_drm_engine_cli_repeats_report_busy_without_ranking_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pairs = [self.matched_capture(root, i, fast=i >= 3) for i in range(6)]
+            cmd = [sys.executable, str(script), 'compare-timeline', '--first', '10', '--last', '210',
+                   '--max-gap', '.75', '--drm-driver', 'i915', '--drm-engine', 'drm-engine-render']
+            for i, (present, resources) in enumerate(pairs):
+                step = 250_000_000 if i >= 3 else 400_000_000
+                self.write_drm_engine(resources, [f'{j*step} ns' for j in range(11)])
+                cmd += ['--candidate' if i >= 3 else '--baseline', str(present), str(resources)]
+            summary = json.loads(subprocess.check_output(cmd, text=True))
+            self.assertEqual(summary['drm_engine_counter'], 'drm-engine-render')
+            self.assertIsNone(summary['drm_memory_counter'])
+            for label, expected in (('baseline', 80), ('candidate', 50)):
+                for run in summary['runs'][label]:
+                    self.assertAlmostEqual(run['drm_engine']['avg_busy_pct_of_capacity'], expected)
+            self.assertNotIn('drm_engine', summary['resources'])
+            self.write_drm_engine(pairs[5][1], ['5 ns']*11, '2')
+            bad = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn('device or capacity differs between runs', bad.stderr)
 
     def present_file(self, root, rows):
         file = root / 'present.csv'

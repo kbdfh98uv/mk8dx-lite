@@ -124,6 +124,8 @@ The command checks process IDs and selects samples whose timestamps fall between
 
 For GPU memory alongside those frame, CPU and RAM measurements, add `--drm-driver i915 --drm-counter drm-resident-memory` if that exact counter appears in your resource log. If there are multiple GPUs, add `--drm-device` with the PCI address shown for the intended client. The report gives sampled median and peak bytes for one stable engine-owned client and rejects missing or ambiguous readings rather than assuming zero. `drm-total-*` counts requested buffers and is not the same as `drm-resident-*`. On integrated graphics do not add either to PSS. [Linux DRM memory counter definitions](https://docs.kernel.org/gpu/drm-usage-stats.html#memory).
 
+For per-client GPU activity, pass `--drm-engine drm-engine-render` with `--drm-driver i915` if that engine time field appears in the capture. It can be used with or without `--drm-counter`. The report divides the selected engine's busy-time change by the observed time span and hardware engine count (one if the driver does not report it). It keeps the highest reading observed within the window through driver counter dips and reports the dip count. This is approximate client activity for one engine class, not total GPU use or clock speed. Do not rank A/B results on busy percentage alone: lower could mean less work or fewer draws. A missing field or changed client is an error, not zero activity. [Linux DRM utilization counters](https://docs.kernel.org/gpu/drm-usage-stats.html#utilization).
+
 
 Compare the same capture-relative gameplay window across at least three independent runs per variant. For 1 s sampling, allow up to 1.5 s between samples (including the boundaries of the window):
 
