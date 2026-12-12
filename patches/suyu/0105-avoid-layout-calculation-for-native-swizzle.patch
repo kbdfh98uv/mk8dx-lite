@@ -1,0 +1,18 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -6266,9 +6266,11 @@
+                                         tsc.MinLod(), tsc.MaxLod(), tsc.LodBias(), static_cast<u32>(tsc.mipmap_filter.Value()),
+                                         st.color_levels.empty() ? 0 : st.color_levels[0]);
+                         }
+-                        const VideoCommon::ImageInfo ti{tic};
+-                        swz = FixSwizzle(ti.format, {MapSwizzle(tic.x_source), MapSwizzle(tic.y_source),
+-                                                     MapSwizzle(tic.z_source), MapSwizzle(tic.w_source)});
++                        // Swizzling needs only format, not image extents or
++                        // mip/layer strides calculated by the ImageInfo constructor.
++                        swz = FixSwizzle(VideoCommon::PixelFormatFromTIC(tic),
++                                         {MapSwizzle(tic.x_source), MapSwizzle(tic.y_source),
++                                          MapSwizzle(tic.z_source), MapSwizzle(tic.w_source)});
+                         if (swz.r == VK_COMPONENT_SWIZZLE_R && swz.g == VK_COMPONENT_SWIZZLE_G &&
+                             swz.b == VK_COMPONENT_SWIZZLE_B && swz.a == VK_COMPONENT_SWIZZLE_A) {
+                             swz = {};

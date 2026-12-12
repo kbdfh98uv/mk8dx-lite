@@ -103,7 +103,13 @@ def main():
         apply('native-early-ui-targets.patch', (patches / '0101-inline-early-ui-target-references.patch').read_text())
         apply('native-precompile-memory.patch', (patches / '0102-release-precompile-stage-memory.patch').read_text())
         apply('native-texture-handle-cbuf.patch', (patches / '0103-avoid-rewriting-texture-handle-cbuf.patch').read_text())
+        apply('native-swizzle-format.patch', (patches / '0105-avoid-layout-calculation-for-native-swizzle.patch').read_text())
         source = (root / RENDERER).read_text()
+        swizzle_begin = source.index("                    // The texture's own channel swizzle")
+        swizzle_end = source.index('                    const VkImageView view = SampleViewFor(', swizzle_begin)
+        swizzle = source[swizzle_begin:swizzle_end]
+        assert 'FixSwizzle(VideoCommon::PixelFormatFromTIC(tic),' in swizzle
+        assert 'VideoCommon::ImageInfo' not in swizzle
         texture_base = source.index('constexpr u32 kTextureHandleBase')
         texture_cbuf = source.index('void WriteTextureHandleCbuf(', texture_base)
         texture_end = source.index('/// Shader stage -> NVN stage index', texture_cbuf)
