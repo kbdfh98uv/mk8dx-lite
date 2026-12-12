@@ -148,6 +148,23 @@ def main():
                         '-Werror', '-I', str(root), str(ROOT / 'tests/native_storage_uniform_write_fixture.cpp'),
                         '-o', str(storage_exe)], check=True)
         subprocess.run([str(storage_exe)], check=True)
+        apply('native-sampled-view-key.patch', (patches / '0108-key-native-sampled-views-by-exact-range.patch').read_text())
+        view_source = (root / RENDERER).read_text()
+        sample_fn = view_source.index('    static std::tuple<VkFormat, u32, u64> SampleViewKey(')
+        sample_end = view_source.index('    static VkImageSubresourceRange Range(', sample_fn)
+        view_map = next(line for line in view_source.splitlines() if '> sample_views;' in line)
+        alloc = view_source.index('        vk.vkBindImageMemory(device, img.image, img.memory, 0);')
+        alloc = view_source.index('        VkImageViewCreateInfo vci{', alloc)
+        alloc_end = view_source.index('\n    }', alloc)
+        view_fixture = (ROOT / 'tests/native_sampled_view_key_fixture.cpp').read_text()
+        view_test = root / 'native_sampled_view_key_test.cpp'
+        view_test.write_text(view_fixture.replace('/* EXACT_SAMPLED_VIEW_MAP */', view_map)
+                             .replace('/* EXACT_SAMPLE_FUNCTIONS */', view_source[sample_fn:sample_end])
+                             .replace('/* EXACT_ALLOCATION_TAIL */', view_source[alloc:alloc_end]))
+        view_exe = root / 'native_sampled_view_key_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(view_test), '-o', str(view_exe)], check=True)
+        subprocess.run([str(view_exe)], check=True)
         swizzle_begin = source.index("                    // The texture's own channel swizzle")
         swizzle_end = source.index('                    const VkImageView view = SampleViewFor(', swizzle_begin)
         swizzle = source[swizzle_begin:swizzle_end]

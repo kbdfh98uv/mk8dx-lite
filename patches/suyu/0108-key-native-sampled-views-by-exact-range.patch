@@ -1,0 +1,114 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -846,9 +846,9 @@
+     size_t pending_init_slot = 0; ///< one-based index until the first layout transition
+     /// Attachment views by (format, mip level, layer); sampling views (all levels,
+     /// all layers) by format and view type.
+     std::map<std::tuple<VkFormat, u32, u32>, VkImageView> views;
+-    std::map<std::tuple<VkFormat, VkImageViewType, u32>, VkImageView> sample_views; ///< + packed swizzle
++    std::map<std::tuple<VkFormat, u32, u64>, VkImageView> sample_views; ///< format, type/swizzle, mip range
+ };
+
+ /// FSR 1 pipelines for one render-target format.
+ struct FsrPipes {
+@@ -3030,17 +3030,15 @@
+         vci.format = info->format;
+         vci.subresourceRange = Range(img);
+         vci.subresourceRange.layerCount = 1;
+         if (is_3d) vci.viewType = VK_IMAGE_VIEW_TYPE_3D;
++        const auto attachment_aspects = vci.subresourceRange.aspectMask;
++        if (info->depth) vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+         vk.vkCreateImageView(device, &vci, nullptr, &img.sample_view); // all levels, layer 0
+         vci.viewType = VK_IMAGE_VIEW_TYPE_2D; // attachments: one slice of a 3D image
++        vci.subresourceRange.aspectMask = attachment_aspects;
+         vci.subresourceRange.levelCount = 1;
+         vk.vkCreateImageView(device, &vci, nullptr, &img.attach_view); // level 0
+-        if (info->depth) {
+-            vk.vkDestroyImageView(device, img.sample_view, nullptr);
+-            vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+-            vk.vkCreateImageView(device, &vci, nullptr, &img.sample_view);
+-        }
+         return true;
+     }
+
+     // Image's scalar metadata survives a move; only the two cached view maps
+@@ -3234,24 +3232,32 @@
+         img->views[{format, level, layer}] = view;
+         return view;
+     }
+
+-    /// Sampling view over all mip levels, in the format the texture is read as.
++    // The Vulkan component selectors are numbered 0..6. Keep the full
++    // mip range in separate lanes; XOR with swizzle bits can alias ranges.
++    static std::tuple<VkFormat, u32, u64> SampleViewKey(VkFormat format, VkImageViewType type,
++                                                      const VkComponentMapping& m,
++                                                      u32 base_level, u32 level_count) {
++        const u32 settings = static_cast<u32>(type) << 12 | static_cast<u32>(m.r) |
++                             static_cast<u32>(m.g) << 3 | static_cast<u32>(m.b) << 6 |
++                             static_cast<u32>(m.a) << 9;
++        return {format, settings, static_cast<u64>(base_level) << 32 | level_count};
++    }
++
+     /// Null when the image cannot be viewed that way (cube view of a non-cube).
+-    static u32 PackSwizzle(const VkComponentMapping& m) {
+-        return static_cast<u32>(m.r) | static_cast<u32>(m.g) << 8 | static_cast<u32>(m.b) << 16 |
+-               static_cast<u32>(m.a) << 24;
+-    }
+-
+     VkImageView SampleViewFor(Image* img, VkFormat format,
+                               VkImageViewType type = VK_IMAGE_VIEW_TYPE_2D,
+                               VkComponentMapping swizzle = {}, u32 base_level = 0,
+                               u32 level_count = ~0u) {
+         base_level = std::min(base_level, img->levels - 1);
+         level_count = std::clamp(level_count, 1u, img->levels - base_level);
+         const bool all_levels = base_level == 0 && level_count == img->levels;
+-        const bool identity = swizzle.r <= VK_COMPONENT_SWIZZLE_IDENTITY && swizzle.g <= VK_COMPONENT_SWIZZLE_IDENTITY &&
+-                              swizzle.b <= VK_COMPONENT_SWIZZLE_IDENTITY && swizzle.a <= VK_COMPONENT_SWIZZLE_IDENTITY;
++        // Depth views never used the requested channel mapping. Share their
++        // default view (or the exact subrange) across those requests.
++        const bool identity = img->info.depth ||
++                              (swizzle.r == VK_COMPONENT_SWIZZLE_IDENTITY && swizzle.g == VK_COMPONENT_SWIZZLE_IDENTITY &&
++                               swizzle.b == VK_COMPONENT_SWIZZLE_IDENTITY && swizzle.a == VK_COMPONENT_SWIZZLE_IDENTITY);
+         if (img->info.depth || format == VK_FORMAT_UNDEFINED) {
+             format = img->info.format;
+         }
+         if (!ViewFormatOk(img, format, "sampled")) return VK_NULL_HANDLE; // the caller reads the game's memory instead
+@@ -3265,21 +3271,17 @@
+         const bool cube_view = type == VK_IMAGE_VIEW_TYPE_CUBE || type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+         if (cube_view && !img->cube) {
+             return VK_NULL_HANDLE;
+         }
+-        // Key: swizzle in the low 32 bits... levels folded into the format slot's
+-        // companion: (base, count) packed above bit 32 of a u64 would need a new
+-        // key type, so use a separate map for non-default level ranges.
+-        const u32 packed = (identity ? 0 : PackSwizzle(swizzle)) ^ (base_level << 4) ^ (level_count << 12) ^
+-                           (all_levels ? 0 : 0x80000000u);
+-        if (const auto it = img->sample_views.find({format, type, packed}); it != img->sample_views.end()) {
+-            return it->second;
+-        }
++        const auto [it, inserted] = img->sample_views.try_emplace(
++            SampleViewKey(format, type, identity ? VkComponentMapping{} : swizzle, base_level, level_count),
++            VK_NULL_HANDLE);
++        if (!inserted) return it->second;
+         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+         vci.image = img->image;
+         vci.viewType = type;
+         vci.format = format;
+-        if (!identity && !img->info.depth) vci.components = swizzle;
++        if (!identity) vci.components = swizzle;
+         vci.subresourceRange = Range(*img);
+         if (img->info.depth) {
+             vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+         }
+@@ -3291,9 +3293,9 @@
+             vci.subresourceRange.layerCount = img->layers - img->layers % 6;
+         }
+         VkImageView view = VK_NULL_HANDLE;
+         vk.vkCreateImageView(device, &vci, nullptr, &view);
+-        img->sample_views[{format, type, packed}] = view;
++        it->second = view;
+         return view;
+     }
+
+     static VkImageSubresourceRange Range(const Image& img) {
