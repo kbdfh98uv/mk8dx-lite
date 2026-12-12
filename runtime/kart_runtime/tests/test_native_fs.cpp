@@ -44,12 +44,71 @@ public:
     }
 };
 
+// Preserve the earlier component-stack behavior as an independent oracle.
+bool ReferenceSplit(std::string_view path, std::string& mount, std::string& rel) {
+    const auto colon = path.find(':');
+    if (colon == std::string_view::npos || colon == 0) return false;
+    mount = path.substr(0, colon);
+    std::vector<std::string_view> parts;
+    auto rest = path.substr(colon + 1);
+    while (!rest.empty()) {
+        const auto slash = rest.find_first_of("/\\");
+        const auto part = rest.substr(0, slash);
+        rest = slash == std::string_view::npos ? std::string_view{} : rest.substr(slash + 1);
+        if (part.empty() || part == ".") continue;
+        if (part == "..") {
+            if (!parts.empty()) parts.pop_back();
+        } else {
+            parts.push_back(part);
+        }
+    }
+    rel.clear();
+    for (const auto part : parts) {
+        if (!rel.empty()) rel += '/';
+        rel += part;
+    }
+    return true;
+}
+
+void CheckPaths(NativeFs& fs) {
+    const std::string long_mount = "rom_alt_content_read_only";
+    fs.Mount(long_mount, std::make_shared<FakeTree>());
+    uint32_t seed = 0xf3912e47;
+    const auto next = [&] {
+        seed = seed * 1664525u + 1013904223u;
+        return seed >> 8;
+    };
+    constexpr std::string_view starts[] = {"rom:", "save:", ":", "", "rom_alt_content_read_only:"};
+    constexpr std::string_view pieces[] = {"", ".", "..", "...", "x", "abc def", "name:part", "a_very_long_component"};
+    constexpr std::string_view separator[] = {"", "/", "\\", "//", "/\\", "\\\\"};
+    std::string mount, rel;
+    for (int i = 0; i < 16384; ++i) {
+        std::string path(starts[next() % std::size(starts)]);
+        const auto components = next() % 24;
+        for (uint32_t j = 0; j < components; ++j) {
+            path += separator[next() % std::size(separator)];
+            path += pieces[next() % std::size(pieces)];
+        }
+        std::string expected_mount = "sentinel", expected_rel = "sentinel";
+        mount = rel = "sentinel";
+        const bool valid = ReferenceSplit(path, expected_mount, expected_rel);
+        assert(NativeFs::Split(path, &mount, &rel) == valid);
+        assert(mount == expected_mount && rel == expected_rel);
+        assert(fs.Handles(path) == (valid && (mount == "rom" || mount == long_mount)));
+    }
+    uint64_t h = 0;
+    assert(fs.OpenFile("rom_alt_content_read_only:\\Course//Empty/../a.bin", 1, &h) == 0);
+    fs.CloseFile(h);
+    assert(fs.Unmount(long_mount) && !fs.Handles("rom_alt_content_read_only:/Course/a.bin"));
+}
+
 } // namespace
 
 int main() {
     NativeFs fs;
     auto tree = std::make_shared<FakeTree>();
     fs.Mount("rom", tree);
+    CheckPaths(fs);
 
     std::string mount, rel;
     assert(NativeFs::Split("rom:/a//b/./c/../d", &mount, &rel) && mount == "rom" && rel == "a/b/d");

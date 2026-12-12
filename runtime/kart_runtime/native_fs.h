@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -79,13 +80,15 @@ public:
     /// True when `path` names one of our mounts ("rom:/..."); the caller passes other paths to the SDK.
     bool Handles(std::string_view path) {
         std::scoped_lock lk{mutex};
-        return Find(path, nullptr) != nullptr;
+        const size_t colon = path.find(':');
+        return colon != std::string_view::npos && colon != 0 &&
+               mounts.contains(path.substr(0, colon));
     }
 
     uint32_t OpenFile(std::string_view path, int mode, uint64_t* out_handle) {
         std::scoped_lock lk{mutex};
         std::string rel;
-        const std::shared_ptr<Tree> tree = Find(path, &rel);
+        const std::shared_ptr<Tree> tree = Find(path, rel);
         if (!tree) return ResultPathNotFound;
         if (mode & ~7) return ResultInvalidOpenMode;
         if (mode & 6) return ResultUnsupportedOperation; // write / append on read-only content
@@ -141,7 +144,7 @@ public:
     uint32_t GetEntryType(std::string_view path, int* out_type) {
         std::scoped_lock lk{mutex};
         std::string rel;
-        const std::shared_ptr<Tree> tree = Find(path, &rel);
+        const std::shared_ptr<Tree> tree = Find(path, rel);
         if (!tree) return ResultPathNotFound;
         if (tree->IsDirectory(rel)) {
             *out_type = 0;
@@ -158,7 +161,7 @@ public:
     uint32_t OpenDirectory(std::string_view path, int mode, uint64_t* out_handle) {
         std::scoped_lock lk{mutex};
         std::string rel;
-        const std::shared_ptr<Tree> tree = Find(path, &rel);
+        const std::shared_ptr<Tree> tree = Find(path, rel);
         if (!tree) return ResultPathNotFound;
         if ((mode & 3) == 0 || (mode & ~0x80000003)) return ResultInvalidOpenMode;
         if (files.size() + dirs.size() >= max_open || next_handle == 0x0000FFFFFFFFFFFFull) return ResultTooManyOpenFiles;
@@ -211,25 +214,9 @@ public:
     static bool Split(std::string_view path, std::string* mount, std::string* rel) {
         const size_t colon = path.find(':');
         if (colon == std::string_view::npos || colon == 0) return false;
-        *mount = std::string{path.substr(0, colon)};
-        std::vector<std::string_view> parts;
-        std::string_view rest = path.substr(colon + 1);
-        while (!rest.empty()) {
-            const size_t slash = rest.find_first_of("/\\");
-            const std::string_view part = rest.substr(0, slash);
-            rest = slash == std::string_view::npos ? std::string_view{} : rest.substr(slash + 1);
-            if (part.empty() || part == ".") continue;
-            if (part == "..") {
-                if (!parts.empty()) parts.pop_back();
-                continue;
-            }
-            parts.push_back(part);
-        }
-        rel->clear();
-        for (size_t i = 0; i < parts.size(); ++i) {
-            if (i) rel->push_back('/');
-            rel->append(parts[i]);
-        }
+        auto normalized = Normalize(path.substr(colon + 1));
+        mount->assign(path.substr(0, colon));
+        *rel = std::move(normalized);
         return true;
     }
 
@@ -243,18 +230,37 @@ private:
         size_t next = 0;
     };
 
-    std::shared_ptr<Tree> Find(std::string_view path, std::string* rel) {
-        std::string mount, r;
-        if (!Split(path, &mount, &r)) return nullptr;
-        const auto it = mounts.find(mount);
+    static std::string Normalize(std::string_view rest) {
+        // Use the output itself as the stack of surviving components.
+        std::string rel;
+        while (!rest.empty()) {
+            const size_t slash = rest.find_first_of("/\\");
+            const auto part = rest.substr(0, slash);
+            rest = slash == std::string_view::npos ? std::string_view{} : rest.substr(slash + 1);
+            if (part.empty() || part == ".") continue;
+            if (part == "..") {
+                const size_t parent = rel.rfind('/');
+                rel.resize(parent != std::string::npos ? parent : 0);
+                continue;
+            }
+            if (!rel.empty()) rel.push_back('/');
+            rel.append(part);
+        }
+        return rel;
+    }
+
+    std::shared_ptr<Tree> Find(std::string_view path, std::string& rel) {
+        const size_t colon = path.find(':');
+        if (colon == std::string_view::npos || colon == 0) return nullptr;
+        const auto it = mounts.find(path.substr(0, colon));
         if (it == mounts.end()) return nullptr;
-        if (rel) *rel = std::move(r);
+        rel = Normalize(path.substr(colon + 1));
         return it->second;
     }
 
     const size_t max_open;
     std::mutex mutex;
-    std::map<std::string, std::shared_ptr<Tree>> mounts;
+    std::map<std::string, std::shared_ptr<Tree>, std::less<>> mounts;
     std::map<uint64_t, File> files;
     std::map<uint64_t, Dir> dirs;
     uint64_t next_handle = 0;
