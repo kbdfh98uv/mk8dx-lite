@@ -386,6 +386,9 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     previous, covered_until = None, start
     cpu_identity = None
     first_cpu = last_cpu = None
+    first_swap_io = last_swap_io = None
+    swap_keys = ('pswpin_pages', 'pswpout_pages')
+    swap_io_samples = 0
     drm_identity = None
     drm_bytes = []
     with path.open() as stream:
@@ -442,6 +445,18 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                 pss.append(memory['pss_kib'])
                 swap.append(memory['swap_pss_kib'])
                 available.append(memory['mem_available_kib'])
+                # These /proc/vmstat counters describe activity on the whole
+                # host. SwapPss above describes occupancy for the process tree.
+                if any(k in memory for k in swap_keys):
+                    pages = tuple(memory.get(k) for k in swap_keys)
+                    if any(type(v) is not int or v < 0 for v in pages):
+                        raise ValueError('invalid host swap I/O counters')
+                    if last_swap_io and any(v < old for v, old in zip(pages, last_swap_io[1])):
+                        raise ValueError('host swap I/O counters reset')
+                    if first_swap_io is None:
+                        first_swap_io = (t, pages)
+                    last_swap_io = (t, pages)
+                    swap_io_samples += 1
                 if cpu:
                     if 'engine_cpu' not in row:
                         raise ValueError('no engine CPU samples; recapture with the current sampler')
@@ -471,6 +486,12 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     result = dict(samples=len(pss), boundary_samples_skipped=boundary_samples_skipped,
                   median_pss_kib=statistics.median(pss), peak_pss_kib=max(pss),
                   peak_swap_pss_kib=max(swap), min_host_available_kib=min(available))
+    result['host_swap_io'] = None  # legacy/partial capture, not zero activity
+    if swap_io_samples == len(pss):
+        start_t, (first_in, first_out) = first_swap_io
+        end_t, (last_in, last_out) = last_swap_io
+        result['host_swap_io'] = dict(in_pages=last_in - first_in, out_pages=last_out - first_out,
+                                      sampled_s=end_t - start_t)
     if sleeps and missing_sleep:
         raise ValueError(f'{path}: incomplete sampler sleep metadata inside the capture window')
     result['sampling_cadence'] = dict(requested_sleep_s=next(iter(sleeps), None),
@@ -566,7 +587,10 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
                   candidate_samples=[r['samples'] for r in b], metrics=metrics,
                   baseline_cadence=[r['sampling_cadence'] for r in a],
                   candidate_cadence=[r['sampling_cadence'] for r in b],
-                  note='Match capture start, interval, game phase and host load; CPU excludes child processes.')
+                  baseline_host_swap_io=[r['host_swap_io'] for r in a],
+                  candidate_host_swap_io=[r['host_swap_io'] for r in b],
+                  note='Match capture start, interval, game phase and host load; CPU excludes child processes. '
+                       'Host swap I/O is context, not attributable to the game.')
     if cpu:
         result['baseline_cpu_sampled_s'] = [r['engine_cpu_sampled_s'] for r in a]
         result['candidate_cpu_sampled_s'] = [r['engine_cpu_sampled_s'] for r in b]
@@ -627,6 +651,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, texture_
                                 boundary_samples_skipped=run['resources']['boundary_samples_skipped'],
                                 sampling_cadence=run['resources']['sampling_cadence'],
                                 sampler=run['resources']['sampler'],
+                                host_swap_io=run['resources']['host_swap_io'],
                                 engine_cpu_sampled_s=run['resources']['engine_cpu_sampled_s'])
                            for run in runs]
     return dict(max_gap_s=max_gap, max_sampler_p95_ms=max_sampler_p95_ms, pacing=pacing,
@@ -634,7 +659,8 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, texture_
                 drm_memory_counter=drm[2] if drm else None,
                 note='Pacing intervals lie between the first and last selected markers. '
                      'Verify matching race markers, settings and fidelity. CPU excludes children. '
-                     'Resource peaks are sampled; do not add DRM memory to PSS.')
+                     'Resource peaks are sampled; do not add DRM memory to PSS. '
+                     'Host swap I/O is context, not attributable to the game.')
 
 
 def timeline_args(command, *, common_range_required=True):

@@ -134,6 +134,8 @@ python3 tools/low-spec-metrics.py compare-resources --start 15 --end 135 --max-g
 
 The example excludes startup and compares RAM and swap during seconds 15 through 135 (end exclusive). Align capture start with the same replay marker and keep the sampling interval, host load and game settings fixed. The tool rejects partial windows, missing PSS data and duplicate input files. It reports per-run median and peak PSS, peak proportional swap, and minimum host RAM available (host context, not a process counter). Non-overlap between runs is a regression screen, not proof of a gain. Use the separate native-present comparison for frame pacing.
 
+For each run, the resource and matched-timeline comparisons also report `host_swap_io`: pages swapped in and out system-wide between the first and last accepted resource samples, with the observed span in seconds. This is separate from the process tree’s peak SwapPss, which measures occupancy. A null value means the counters were not available throughout the window; zero means no change was observed. Host swap I/O does not identify which process swapped or prove that swapping caused a particular stall.
+
 Add `--cpu` to compare average CPU demand for the engine process, excluding child processes. One core means one CPU-second per wall-clock second; the value can exceed one. The calculation uses the change in cumulative user plus kernel CPU time between the first and last sample inside the window, and reports that measured duration. Use fresh captures: older files lack CPU data. Lower CPU demand alone does not show improved performance if the run also did less work or presented fewer frames. [Linux process CPU accounting](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html).
 
 

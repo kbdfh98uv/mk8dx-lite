@@ -144,6 +144,7 @@ class MetricsTests(unittest.TestCase):
             b = [self.resource_file(root / f'b{i}', 900+i, missing_at=0) for i in range(3)]
             result = metrics.compare_resources(a, b, 1, 5, 1.5)
             self.assertEqual(result['candidate_samples'], [4, 4, 4])
+            self.assertEqual(result['baseline_host_swap_io'], [None]*3)
             self.assertEqual(result['metrics']['peak_pss_kib']['baseline'], [1004, 1005, 1006])
             self.assertEqual(result['metrics']['peak_pss_kib']['delta_kib'], -100)
             self.assertEqual(result['metrics']['peak_pss_kib']['screen'], 'improved')
@@ -321,6 +322,43 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(at_finish['boundary_samples_skipped'], 0)
             self.assertEqual(at_finish['peak_pss_kib'], 9000)
 
+    @staticmethod
+    def write_host_swap(path, values):
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for row, value in zip(rows, values):
+            if value is not None:
+                row['memory']['pswpin_pages'], row['memory']['pswpout_pages'] = value
+            else:
+                row['memory'].pop('pswpin_pages', None)
+                row['memory'].pop('pswpout_pages', None)
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+    def test_host_swap_io_excludes_pre_window_and_crossing_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present, resources = self.matched_capture(Path(tmp), 0, fast=False)
+            self.write_sampler_cost(resources, [4]*8 + [250, 4, 4])
+            self.write_host_swap(resources, [(1, 2)] + [(100+j*4, 200+j*9) for j in range(7)]
+                                 + [(1000, 2000)]*3)
+            result = metrics.timeline(present, resources, 10, 210, .75)['resources']
+            self.assertEqual(result['host_swap_io'], dict(in_pages=24, out_pages=54, sampled_s=3))
+            self.assertEqual(result['peak_swap_pss_kib'], 0)
+
+    def test_host_swap_distinguishes_missing_zero_and_invalid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.resource_file(Path(tmp) / 'resources', 1000)
+            self.assertIsNone(metrics.resource_stats(path, 1, 5, 1.5)['host_swap_io'])
+            self.write_host_swap(path, [(10, 20)]*6)
+            self.assertEqual(metrics.resource_stats(path, 1, 5, 1.5)['host_swap_io'],
+                             dict(in_pages=0, out_pages=0, sampled_s=3))
+            self.write_host_swap(path, [(10, 20)]*2 + [None] + [(10, 20)]*3)
+            self.assertIsNone(metrics.resource_stats(path, 1, 5, 1.5)['host_swap_io'])
+            self.write_host_swap(path, [(10, 20)]*3 + [(10, 19)]*3)
+            with self.assertRaisesRegex(ValueError, 'host swap I/O counters reset'):
+                metrics.resource_stats(path, 1, 5, 1.5)
+            self.write_host_swap(path, [(10, 20)]*3 + [(True, 20)]*3)
+            with self.assertRaisesRegex(ValueError, 'invalid host swap I/O counters'):
+                metrics.resource_stats(path, 1, 5, 1.5)
+
     def test_sampler_gate_rejects_incomplete_costs_and_applies_to_each_repetition(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -359,6 +397,7 @@ class MetricsTests(unittest.TestCase):
             cmd = [sys.executable, str(script), 'compare-timeline', '--first', '10', '--last', '210',
                    '--max-gap', '.75', '--drm-driver', 'i915', '--drm-counter', 'drm-resident-memory']
             for i, (present, resources) in enumerate(paths):
+                self.write_host_swap(resources, [(j * i, 200 + j * 2) for j in range(11)])
                 cmd += ['--candidate' if i >= 3 else '--baseline', str(present), str(resources)]
             report = json.loads(subprocess.check_output(cmd, text=True))
             self.assertEqual(report['frame_range'], [10, 210])
@@ -371,6 +410,8 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(report['resources']['drm_peak_bytes']['delta_bytes'], -(32 << 20))
             self.assertEqual(report['runs']['baseline'][0]['resource_samples'], 8)
             self.assertEqual(report['runs']['candidate'][0]['resource_samples'], 6)
+            self.assertEqual(report['runs']['candidate'][0]['host_swap_io'],
+                             dict(in_pages=15, out_pages=10, sampled_s=2.5))
 
     def test_timeline_excludes_only_the_interval_that_precedes_first_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
