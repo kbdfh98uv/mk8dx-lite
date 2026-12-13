@@ -136,13 +136,14 @@ def gpu_sample(root, proc=Path('/proc'), *, pids=None):
 
 
 def process_stat(pid, proc):
-    """Return (starttime, user ticks, system ticks), excluding child CPU."""
+    """Return starttime, user/system ticks and minor/major faults, excluding children."""
     try:
         # Field 22 (starttime) is at offset 19 after the command field.
         tail = (proc / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
         if tail[0] in ('Z', 'X'):
             return None
-        return int(tail[19]), int(tail[11]), int(tail[12])  # starttime, utime, stime
+        # starttime, utime, stime, minflt, majflt; no child counters.
+        return tuple(int(tail[i]) for i in (19, 11, 12, 7, 9))
     except (OSError, ValueError, IndexError):
         return None
 
@@ -172,7 +173,8 @@ def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
                        monotonic_ns=monotonic_ns, sampler_sleep_s=interval, memory=memory, gpu=gpu,
                        engine_cpu=dict(pid=pid, start_ticks=identity, ticks=stat[1] + stat[2],
                                        user_ticks=stat[1], system_ticks=stat[2],
-                                       ticks_per_second=ticks_per_second))
+                                       ticks_per_second=ticks_per_second),
+                       engine_page_faults=dict(minor=stat[3], major=stat[4]))
             stream.write(json.dumps(row) + '\n')
             stream.flush()
             count += 1
@@ -435,6 +437,8 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     first_cpu = last_cpu = None
     first_cpu_modes = last_cpu_modes = None
     have_cpu_modes = True
+    first_faults = last_faults = None
+    have_faults = True
     first_swap_io = last_swap_io = None
     first_memory_psi = last_memory_psi = None
     have_memory_psi = True
@@ -550,6 +554,17 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                             if first_cpu_modes is None:
                                 first_cpu_modes = modes
                             last_cpu_modes = modes
+                    if have_faults:
+                        counters = row.get('engine_page_faults')
+                        faults = tuple(counters.get(k) for k in ('minor', 'major')) if isinstance(counters, dict) else ()
+                        if (not faults or any(type(n) is not int or n < 0 for n in faults)
+                                or (last_faults is not None and
+                                    any(n < prev for n, prev in zip(faults, last_faults)))):
+                            have_faults = False
+                        else:
+                            if first_faults is None:
+                                first_faults = faults
+                            last_faults = faults
                 if drm_selector is not None:
                     client = drm_client(row, *drm_selector[:2])
                     identity = (client['device'], client['client_id'])
@@ -616,6 +631,10 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
             user, system = ((last - first) / cpu_identity[2] / span
                             for first, last in zip(first_cpu_modes, last_cpu_modes))
             result['engine_cpu_modes'] = dict(user_avg_cores=user, system_avg_cores=system)
+        result['engine_page_faults'] = None
+        if have_faults:
+            result['engine_page_faults'] = dict(minor=last_faults[0] - first_faults[0],
+                                                major=last_faults[1] - first_faults[1], sampled_s=span)
     if drm is not None:
         result['drm_memory'] = dict(driver=drm[0], device=drm_identity[0], client_id=drm_identity[1],
                                     counter=drm[2], median_bytes=statistics.median(drm_bytes),
@@ -715,6 +734,8 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
         result['candidate_cpu_sampled_s'] = [r['engine_cpu_sampled_s'] for r in b]
         result['baseline_cpu_modes'] = [r['engine_cpu_modes'] for r in a]
         result['candidate_cpu_modes'] = [r['engine_cpu_modes'] for r in b]
+        result['baseline_engine_page_faults'] = [r['engine_page_faults'] for r in a]
+        result['candidate_engine_page_faults'] = [r['engine_page_faults'] for r in b]
     return result
 
 
@@ -781,7 +802,8 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                                 host_memory_pressure=run['resources']['host_memory_pressure'],
                                 drm_engine=run['resources'].get('drm_engine'),
                                 engine_cpu_sampled_s=run['resources']['engine_cpu_sampled_s'],
-                                engine_cpu_modes=run['resources']['engine_cpu_modes'])
+                                engine_cpu_modes=run['resources']['engine_cpu_modes'],
+                                engine_page_faults=run['resources']['engine_page_faults'])
                            for run in runs]
     return dict(max_gap_s=max_gap, max_sampler_p95_ms=max_sampler_p95_ms, pacing=pacing,
                 resources=resource_deltas(left, right, cpu=True, drm=drm is not None), runs=metadata,

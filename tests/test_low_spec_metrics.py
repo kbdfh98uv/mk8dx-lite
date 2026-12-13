@@ -92,7 +92,7 @@ class MetricsTests(unittest.TestCase):
             for pid, parent in ((10, 0), (11, 10), (12, 0)):
                 root = proc / str(pid)
                 (root / 'fdinfo').mkdir(parents=True)
-                tail = ' '.join(['S', str(parent)] + ['0'] * 9 + ['16', '7'] + ['0'] * 6 + ['123'])
+                tail = ' '.join(['S', str(parent)] + ['0'] * 5 + ['400', '321', '17', '27', '16', '7'] + ['0'] * 6 + ['123'])
                 (root / 'stat').write_text(f'{pid} (name with (parentheses)) {tail}')
                 (root / 'smaps_rollup').write_text('Pss: 100 kB\nSwapPss: 20 kB\n')
                 (root / 'fdinfo' / '5').write_text(
@@ -110,6 +110,7 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(row['memory']['pss_kib'], 200)
             self.assertEqual(row['engine_cpu'], dict(pid=10, start_ticks=123, ticks=23, user_ticks=16, system_ticks=7,
                                                     ticks_per_second=os.sysconf('SC_CLK_TCK')))
+            self.assertEqual(row['engine_page_faults'], dict(minor=400, major=17))
             clients = row['gpu']['clients']
             self.assertEqual(len(clients), 1)
             self.assertEqual([owner['pid'] for owner in clients[0]['owners']], [10, 11])
@@ -119,7 +120,7 @@ class MetricsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp)
             output = proc / 'capture.jsonl'
-            with patch.object(metrics, 'process_stat', side_effect=[(23, 0, 0), (23, 0, 0), (24, 0, 0)]), \
+            with patch.object(metrics, 'process_stat', side_effect=[(23, 0, 0, 0, 0), (23, 0, 0, 0, 0), (24, 0, 0, 0, 0)]), \
                  patch.object(metrics, 'descendants', return_value={10}), \
                  patch.object(metrics, 'sample', return_value={}), \
                  patch.object(metrics, 'gpu_sample', return_value={}):
@@ -218,6 +219,41 @@ class MetricsTests(unittest.TestCase):
                     self.assertEqual(report['engine_cpu_avg_cores'], 1.5)
                     self.assertEqual(report['engine_cpu_modes'], None if change else
                                      dict(user_avg_cores=1.25, system_avg_cores=.25))
+
+    def test_engine_page_faults_in_matched_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            present, resources = self.matched_capture(root, 0, fast=False)
+            self.write_sampler_cost(resources, [4]*8 + [250, 4, 4])
+            rows = [json.loads(line) for line in resources.read_text().splitlines()]
+            for i, row in enumerate(rows):
+                row['engine_page_faults'] = dict(minor=100 + 100*i, major=5)
+            # The last read begins before the finish but completes after it;
+            # its higher counts must not leak into the comparison.
+            rows[8]['engine_page_faults'] = dict(minor=7000, major=620)
+            del rows[0]['engine_page_faults']  # before the start marker, ignored
+            def commit():
+                resources.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            def summary():
+                return metrics.timeline(present, resources, 10, 210, .75)['resources']
+            commit()
+            self.assertEqual(summary()['engine_page_faults'], dict(minor=600, major=0, sampled_s=3))
+            for bad in ({'minor': 100, 'major': 5}, {'minor': 400, 'major': True},
+                        {'minor': 400}, None):
+                rows[3]['engine_page_faults'] = bad
+                commit()
+                with self.subTest(bad=bad):
+                    result = summary()
+                    self.assertIsNone(result['engine_page_faults'])
+                    self.assertEqual(result['engine_cpu_avg_cores'], 2)
+            rows[3]['engine_page_faults'] = dict(minor=400, major=5)
+            commit()
+            a = [resources] + [self.matched_capture(root, i, fast=False)[1] for i in (1, 2)]
+            b = [self.matched_capture(root, i, fast=True)[1] for i in (3, 4, 5)]
+            comparison = metrics.compare_resources(a, b, .5, 4, .75, cpu=True)
+            self.assertEqual(comparison['baseline_engine_page_faults'][0],
+                             dict(minor=600, major=0, sampled_s=3))
+            self.assertEqual(comparison['candidate_engine_page_faults'], [None]*3)
 
     def test_resource_comparison_rejects_nonindependent_captures(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -463,6 +499,7 @@ class MetricsTests(unittest.TestCase):
                 for j, row in enumerate(rows):
                     cpu = row['engine_cpu']
                     cpu.update(system_ticks=10 * j, user_ticks=cpu['ticks'] - 10 * j)
+                    row['engine_page_faults'] = dict(minor=12 * j, major=j)
                 resources.write_text(''.join(json.dumps(row) + '\n' for row in rows))
                 cmd += ['--candidate' if i >= 3 else '--baseline', str(present), str(resources)]
             report = json.loads(subprocess.check_output(cmd, text=True))
@@ -485,6 +522,9 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(report['runs']['candidate'][0]['host_memory_pressure'],
                              dict(some_ms=15, full_ms=2.5, sampled_s=2.5))
             self.assertNotIn('host_memory_pressure', report['resources'])
+            self.assertEqual(report['runs']['candidate'][0]['engine_page_faults'],
+                             dict(minor=60, major=5, sampled_s=2.5))
+            self.assertNotIn('engine_page_faults', report['resources'])
 
     def test_timeline_excludes_only_the_interval_that_precedes_first_marker(self):
         with tempfile.TemporaryDirectory() as tmp:

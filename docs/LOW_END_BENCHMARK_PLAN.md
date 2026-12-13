@@ -140,6 +140,14 @@ For each run, the resource and matched-timeline comparisons also report `host_sw
 
 Add `--cpu` to compare average CPU demand for the engine process, excluding child processes. One core means one CPU-second per wall-clock second; the value can exceed one. The calculation uses the change in cumulative user plus kernel CPU time between the first and last sample inside the window, and reports that measured duration. Use fresh captures: older files lack CPU data. Lower CPU demand alone does not show improved performance if the run also did less work or presented fewer frames. The per-run CPU breakdown reports `user_avg_cores` and `system_avg_cores` from the same samples, without additional kernel reads. They are diagnostic values, not independent scores: kernel-mode time is CPU time charged to the measured process, not I/O wait, total driver work, or system-wide kernel CPU. Legacy captures and missing, inconsistent or reset split counters report `null` for the breakdown without changing the aggregate. [Linux process CPU accounting](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html).
 
+The same process samples report `engine_page_faults` for each run: counts of
+minor faults (no I/O required) and major faults (I/O required) between the first
+and last usable sample, with the sampled duration. They exclude child
+processes. Missing or reset counters produce `null`, not zero. Major faults may
+come from mapped files as well as swap; counts alone do not show that they
+caused a hitch. Compare them with pacing, swap I/O and memory pressure rather
+than treating them as an optimization score.
+
 
 
 For A/B comparison, run `tools/low-spec-metrics.py compare --baseline BASE1.json BASE2.json BASE3.json BASE4.json BASE5.json --candidate FORK1.json FORK2.json FORK3.json FORK4.json FORK5.json` on the individual `present` summaries. When supplied by every run, p95/p99 durations are compared in milliseconds (lower is better). Regenerate older summaries before mixing them with newer ones. Non-overlap is a screening signal, not proof of significance or whole-project hardware certification.
