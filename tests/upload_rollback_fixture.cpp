@@ -131,7 +131,8 @@ struct Renderer {
         staged_data.assign(src, src + size);
         return buffer;
     }
-    std::optional<u32> FindMemory(u32, int) { return 0; }
+    enum class MemoryUse { DeviceLocal, HostCoherent };
+    std::optional<u32> FindMemory(u32, MemoryUse) { return 0; }
 /* EXACT_UPLOAD_SETUP */
     void CheckSubmission(VkBuffer src_buffer, u64 src_offset, SampledTexture& tex, const std::vector<int>& copies) {
         ++submissions;

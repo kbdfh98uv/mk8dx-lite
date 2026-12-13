@@ -1,0 +1,112 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2124,5 +2124,7 @@
+         VkPhysicalDeviceProperties props;
+         vk.vkGetPhysicalDeviceProperties(physical, &props);
++        VkPhysicalDeviceMemoryProperties memory_props;
+         vk.vkGetPhysicalDeviceMemoryProperties(physical, &memory_props);
++        SetMemoryTypeMasks(memory_props);
+         ubo_align = std::max<u64>(props.limits.minUniformBufferOffsetAlignment, 16);
+         timestamp_period = props.limits.timestampPeriod;
+@@ -2361,11 +2363,21 @@
+     }
+
+-    std::optional<u32> FindMemory(u32 type_bits, VkMemoryPropertyFlags want) {
+-        for (u32 i = 0; i < memory_props.memoryTypeCount; ++i) {
+-            if ((type_bits & (1u << i)) &&
+-                (memory_props.memoryTypes[i].propertyFlags & want) == want) {
+-                return i;
+-            }
+-        }
++    enum class MemoryUse { DeviceLocal, HostCoherent };
++
++    void SetMemoryTypeMasks(const VkPhysicalDeviceMemoryProperties& props) {
++        static_assert(VK_MAX_MEMORY_TYPES <= 32);
++        device_memory_mask = host_memory_mask = 0;
++        constexpr auto host_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++        for (u32 i = 0; i < props.memoryTypeCount; ++i) {
++            const auto flags = props.memoryTypes[i].propertyFlags;
++            if (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) device_memory_mask |= 1u << i;
++            if ((flags & host_flags) == host_flags) host_memory_mask |= 1u << i;
++        }
++    }
++
++    std::optional<u32> FindMemory(u32 type_bits, MemoryUse use) const {
++        const u32 eligible = type_bits & (use == MemoryUse::DeviceLocal ? device_memory_mask : host_memory_mask);
++        // The lowest index is exactly the first compatible type in Vulkan's ordered list.
++        if (eligible) return static_cast<u32>(std::countr_zero(eligible));
+         return std::nullopt;
+     }
+@@ -2383,6 +2395,5 @@
+             VkMemoryRequirements req;
+             vk.vkGetBufferMemoryRequirements(device, ring, &req);
+-            const auto type = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+-                                                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++            const auto type = FindMemory(req.memoryTypeBits, MemoryUse::HostCoherent);
+             if (!type) {
+                 return Fail("no host-visible memory");
+@@ -2614,5 +2625,5 @@
+             mai.allocationSize = req.size;
+             mai.memoryTypeIndex =
+-                FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT).value_or(0);
++                FindMemory(req.memoryTypeBits, MemoryUse::DeviceLocal).value_or(0);
+             vk.vkAllocateMemory(device, &mai, nullptr, &out.memory);
+             vk.vkBindImageMemory(device, out.image, out.memory, 0);
+@@ -2646,5 +2657,5 @@
+             mai.allocationSize = req.size;
+             mai.memoryTypeIndex =
+-                FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT).value_or(0);
++                FindMemory(req.memoryTypeBits, MemoryUse::DeviceLocal).value_or(0);
+             vk.vkAllocateMemory(device, &mai, nullptr, &dummy_depth.memory);
+             vk.vkBindImageMemory(device, dummy_depth.image, dummy_depth.memory, 0);
+@@ -3013,5 +3024,5 @@
+         VkMemoryRequirements req;
+         vk.vkGetImageMemoryRequirements(device, img.image, &req);
+-        const auto type = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
++        const auto type = FindMemory(req.memoryTypeBits, MemoryUse::DeviceLocal);
+         VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+         mai.allocationSize = req.size;
+@@ -3533,5 +3544,5 @@
+         VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+         mai.allocationSize = req.size;
+-        mai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT).value_or(0);
++        mai.memoryTypeIndex = FindMemory(req.memoryTypeBits, MemoryUse::DeviceLocal).value_or(0);
+         VkDeviceMemory mem;
+         vk.vkAllocateMemory(device, &mai, nullptr, &mem);
+@@ -6583,6 +6594,5 @@
+         VkMemoryRequirements req;
+         vk.vkGetBufferMemoryRequirements(device, buffer, &req);
+-        const auto type = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+-                                                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++        const auto type = FindMemory(req.memoryTypeBits, MemoryUse::HostCoherent);
+         VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+         mai.allocationSize = req.size;
+@@ -7187,5 +7197,5 @@
+         VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+         mai.allocationSize = req.size;
+-        mai.memoryTypeIndex = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT).value_or(0);
++        mai.memoryTypeIndex = FindMemory(req.memoryTypeBits, MemoryUse::DeviceLocal).value_or(0);
+         tex.bytes = req.size;
+         tex.last_used = frames;
+@@ -8514,5 +8524,5 @@
+             VkMemoryRequirements req;
+             vk.vkGetBufferMemoryRequirements(device, b.buffer, &req);
+-            const auto type = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
++            const auto type = FindMemory(req.memoryTypeBits, MemoryUse::DeviceLocal);
+             VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+             mai.allocationSize = req.size;
+@@ -10399,5 +10409,5 @@
+         VkMemoryRequirements req;
+         vk.vkGetImageMemoryRequirements(device, out.image, &req);
+-        const auto type = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
++        const auto type = FindMemory(req.memoryTypeBits, MemoryUse::DeviceLocal);
+         VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+         mai.allocationSize = req.size;
+@@ -11558,5 +11568,5 @@
+     VkSurfaceKHR surface = VK_NULL_HANDLE;
+     VkPhysicalDevice physical = VK_NULL_HANDLE;
+-    VkPhysicalDeviceMemoryProperties memory_props{};
++    u32 device_memory_mask{}, host_memory_mask{};
+     u32 family = 0;
+     VkDevice device = VK_NULL_HANDLE;

@@ -188,6 +188,21 @@ def main():
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', '-pthread', str(cache_test), '-o', str(cache_exe)], check=True)
         subprocess.run([str(cache_exe)], check=True)
+        apply('native-memory-types.patch', (patches / '0111-index-vulkan-memory-types.patch').read_text())
+        memory_source = (root / RENDERER).read_text()
+        memory_start = memory_source.index('    enum class MemoryUse')
+        memory_end = memory_source.index('    bool CreateUploadRing()', memory_start)
+        old_memory_start = predecode_source.index('    std::optional<u32> FindMemory(')
+        old_memory_end = predecode_source.index('    bool CreateUploadRing()', old_memory_start)
+        fixture = (ROOT / 'tests/vulkan_memory_type_fixture.cpp').read_text()
+        memory_test = root / 'vulkan_memory_type_test.cpp'
+        memory_test.write_text(fixture.replace('/* EXACT_MASK_LOOKUP */', memory_source[memory_start:memory_end])
+                               .replace('/* EXACT_LINEAR_LOOKUP */', predecode_source[old_memory_start:old_memory_end]))
+        assert memory_source.index('SetMemoryTypeMasks(memory_props);') < memory_source.index('!CreateUploadRing()')
+        memory_exe = root / 'vulkan_memory_type_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(memory_test), '-o', str(memory_exe)], check=True)
+        subprocess.run([str(memory_exe)], check=True)
         swizzle_begin = source.index("                    // The texture's own channel swizzle")
         swizzle_end = source.index('                    const VkImageView view = SampleViewFor(', swizzle_begin)
         swizzle = source[swizzle_begin:swizzle_end]

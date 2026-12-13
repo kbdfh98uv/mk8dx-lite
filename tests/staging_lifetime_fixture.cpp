@@ -54,7 +54,8 @@ struct Backend {
     int device=1;
     std::vector<std::pair<int,int>> staging_retired,staging_retired_prev;
     std::vector<Texture> retired,retired_prev;
-    std::optional<unsigned> FindMemory(unsigned,unsigned){if(vk.fail==2)return {};return 0;}
+    enum class MemoryUse { DeviceLocal, HostCoherent };
+    std::optional<unsigned> FindMemory(unsigned,MemoryUse){if(vk.fail==2)return {};return 0;}
 /* PATCHED_FUNCTIONS */
 };
 int main(){
