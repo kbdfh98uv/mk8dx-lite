@@ -35,3 +35,29 @@ present-frame trace separately; do not assume the sampler and game clocks
 share an epoch or treat these samples as Linux PSS/swap. For a first
 Windows A/B, repeat matched route segments and inspect both sources before
 asserting a reduction in stutter.
+
+## Compare one pair of matched captures
+
+Align identical track events by reviewing the two recordings/traces. Use
+elapsed times relative to **each** sampler's start; choose the same amount
+of race time for both. For example, if the same track marker is at 6 seconds
+in the baseline capture and 8 seconds in the candidate:
+
+```powershell
+py tools/compare-windows-resources.py baseline.jsonl candidate.jsonl --baseline-start 6 --candidate-start 8 --duration 15
+```
+
+The JSON separates median working set, sampled peak working set, median
+private commit, sampled peak private commit, average CPU cores over the
+observed interval, and page faults per second. Deltas are candidate minus
+baseline. The process-lifetime memory peak is deliberately not used as
+a segment peak. The tool rejects weak coverage, restarts/counter resets,
+the same file twice or substantially different sampling cadences, and
+drops samples whose read overlaps a selected boundary. A wrapped
+page-fault counter yields no fault-rate comparison.
+
+Compare several interleaved runs of the same build, machine and course.
+For the texture-preload test, change only `KARTRECOMP_NATIVE_TEX_BATCH_MIB`
+(unset versus `32`) with preload active. Compare course entry and steady
+racing separately, check texture timing visually, and report frame pacing
+and available GPU counters from their separate traces, not from this tool.
