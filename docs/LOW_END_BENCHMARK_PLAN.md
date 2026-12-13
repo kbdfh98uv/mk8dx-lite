@@ -167,9 +167,15 @@ native present intervals strictly exceeded the 60 FPS budget (16.67 ms), the
 30 FPS budget (33.33 ms), or 100 ms, and how many consecutive intervals
 were over each threshold in the longest streak. The A/B report includes the
 share of intervals per run because matched windows can have different frame
-counts. This distinguishes isolated spikes from sustained uneven pacing; it
-does not count dropped display frames, attribute the delay to a resource, or
-rank builds. Legacy summaries report unknown streaks rather than zero.
+counts. `over_budget_excess_ms` sums only time above the threshold: two
+120 ms intervals contribute 40 ms above the 100 ms budget, not 240 ms.
+`longest_slow_span_ms` measures the elapsed time of the longest uninterrupted
+stretch above the threshold. The stretch with most elapsed time can differ
+from the one with the most intervals. For paired captures the first marker
+only delimits the window; the interval that ended there is not counted.
+These figures describe present-return pacing, not dropped display frames or
+the cause of a delay. They do not rank builds. Older summaries leave
+unrecorded values unknown rather than treating them as zero.
 
 When Linux exposes `Pss_Anon`, `Pss_File` and `Pss_Shmem` in
 [`smaps_rollup`](https://docs.kernel.org/filesystems/proc.html), the reports

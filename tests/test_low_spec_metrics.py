@@ -582,7 +582,11 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(report['frame_range'], [10, 210])
             self.assertEqual(report['pacing']['metrics']['p99_ms']['candidate_median'], 16)
             self.assertEqual(report['pacing']['frame_budget_streaks']['candidate'][0]['60fps'],
-                             dict(over_budget=0, longest_streak=0, over_budget_pct=0))
+                             dict(over_budget=0, longest_streak=0, over_budget_excess_ms=0,
+                                  longest_slow_span_ms=0, over_budget_pct=0))
+            baseline_budget = report['pacing']['frame_budget_streaks']['baseline'][0]['60fps']
+            self.assertEqual(baseline_budget['longest_slow_span_ms'], 4000)
+            self.assertAlmostEqual(baseline_budget['over_budget_excess_ms'], 200 * (20 - 1000 / 60))
             self.assertEqual(report['pacing']['metrics']['mean_fps']['delta_percent'], 25)
             self.assertFalse(report['pacing']['m3_certified'])
             self.assertEqual(report['resources']['peak_pss_kib']['delta_kib'], -1000)
@@ -635,10 +639,13 @@ class MetricsTests(unittest.TestCase):
             paired = metrics.timeline(present, resources, 10, 210, .75)['present']
             self.assertEqual((paired['selected_frame_count'], paired['frames']), (201, 200))
             self.assertEqual((paired['worst_ms'], paired['over_200ms']), (250, 1))
-            self.assertEqual(standalone['frame_budget_streaks']['30fps'],
-                             dict(over_budget=3, longest_streak=2))
-            self.assertEqual(paired['frame_budget_streaks']['30fps'],
-                             dict(over_budget=2, longest_streak=1))
+            standalone_slow = standalone['frame_budget_streaks']['30fps']
+            paired_slow = paired['frame_budget_streaks']['30fps']
+            self.assertEqual((standalone_slow['over_budget'], standalone_slow['longest_streak']), (3, 2))
+            self.assertEqual((paired_slow['over_budget'], paired_slow['longest_streak']), (2, 1))
+            self.assertAlmostEqual(standalone_slow['over_budget_excess_ms'] -
+                                   paired_slow['over_budget_excess_ms'], 500 - 1000 / 30)
+            self.assertEqual(paired_slow['longest_slow_span_ms'], 250)
             self.assertEqual(paired['interval_scope'], 'between_selected_markers')
             with self.assertRaisesRegex(ValueError, 'at least two frames'):
                 metrics.timeline(present, resources, 10, 10, .75)
@@ -1098,12 +1105,22 @@ class MetricsTests(unittest.TestCase):
         b = [101, 16, 101, 50, 100, 1000 / 30, 50, 1000 / 60]
         first, second = map(metrics.frame_stats, (a, b))
         self.assertEqual((first['p95_ms'], first['p99_ms']), (second['p95_ms'], second['p99_ms']))
-        self.assertEqual(first['frame_budget_streaks']['100ms'], dict(over_budget=2, longest_streak=2))
-        self.assertEqual(second['frame_budget_streaks']['100ms'], dict(over_budget=2, longest_streak=1))
-        self.assertEqual(first['frame_budget_streaks']['30fps'], dict(over_budget=5, longest_streak=3))
-        self.assertEqual(first['frame_budget_streaks']['60fps'], dict(over_budget=6, longest_streak=3))
+        self.assertEqual(first['frame_budget_streaks']['100ms'],
+                         dict(over_budget=2, longest_streak=2, over_budget_excess_ms=2, longest_slow_span_ms=202))
+        self.assertEqual(second['frame_budget_streaks']['100ms'],
+                         dict(over_budget=2, longest_streak=1, over_budget_excess_ms=2, longest_slow_span_ms=101))
+        for label, count in (('30fps', 5), ('60fps', 6)):
+            streak = first['frame_budget_streaks'][label]
+            self.assertEqual((streak['over_budget'], streak['longest_streak']), (count, 3))
+            self.assertEqual(streak['longest_slow_span_ms'], 302)
         self.assertEqual(metrics.frame_stats([1000/60])['frame_budget_streaks']['60fps'],
-                         dict(over_budget=0, longest_streak=0))
+                         dict(over_budget=0, longest_streak=0, over_budget_excess_ms=0, longest_slow_span_ms=0))
+
+    def test_longest_slow_span_is_not_the_most_intervals(self):
+        streak = metrics.frame_stats([35, 35, 35, 16, 180, 16])['frame_budget_streaks']['30fps']
+        self.assertEqual(streak['longest_streak'], 3)
+        self.assertEqual(streak['longest_slow_span_ms'], 180)
+        self.assertAlmostEqual(streak['over_budget_excess_ms'], 285 - 4 * 1000 / 30)
 
     def test_frame_budget_comparison_keeps_legacy_unknown_and_does_not_rank(self):
         def run(values):
@@ -1113,11 +1130,18 @@ class MetricsTests(unittest.TestCase):
         b = run([16, 40, 16, 40, 16, 16])
         legacy = dict(a)
         del legacy['frame_budget_streaks']
-        report = metrics.compare_runs([a, legacy, a], [b]*3)
+        counts_only = dict(a, frame_budget_streaks={
+            label: {key: item[key] for key in ('over_budget', 'longest_streak')}
+            for label, item in a['frame_budget_streaks'].items()})
+        report = metrics.compare_runs([a, legacy, counts_only], [b]*3)
         streaks = report['frame_budget_streaks']
         self.assertIsNone(streaks['baseline'][1])
-        self.assertEqual(streaks['baseline'][0]['30fps'],
-                         dict(over_budget=2, longest_streak=2, over_budget_pct=40))
+        first = streaks['baseline'][0]['30fps']
+        self.assertEqual((first['over_budget'], first['longest_streak'], first['over_budget_pct']), (2, 2, 40))
+        self.assertEqual(first['longest_slow_span_ms'], 80)
+        self.assertAlmostEqual(first['over_budget_excess_ms'], 80 - 2 * 1000 / 30)
+        self.assertIsNone(streaks['baseline'][2]['30fps']['longest_slow_span_ms'])
+        self.assertIsNone(streaks['baseline'][2]['30fps']['over_budget_excess_ms'])
         self.assertAlmostEqual(streaks['candidate'][0]['30fps']['over_budget_pct'], 100/3)
         self.assertEqual(streaks['candidate'][0]['30fps']['longest_streak'], 1)
         self.assertNotIn('frame_budget_streaks', report['metrics'])
@@ -1126,6 +1150,25 @@ class MetricsTests(unittest.TestCase):
                 malformed = dict(b['frame_budget_streaks'], **{'30fps': dict(over_budget=count, longest_streak=longest)})
                 with self.assertRaisesRegex(ValueError, 'frame budget streak'):
                     metrics.compare_runs([a]*3, [b, b, dict(b, frame_budget_streaks=malformed)])
+
+    def test_comparison_rejects_invalid_slow_time(self):
+        run = dict(metrics.frame_stats([16, 40, 50, 16]), additional_ring_overflows=0,
+                   ring_overflows_at_first_frame=0)
+        for label, fragment in (
+            ('30fps', dict(over_budget_excess_ms=True)),
+            ('30fps', dict(over_budget_excess_ms=float('nan'))),
+            ('30fps', dict(longest_slow_span_ms=float('inf'))),
+            ('30fps', dict(over_budget_excess_ms=-1)),
+            ('30fps', dict(longest_slow_span_ms=0)),
+            ('30fps', dict(longest_slow_span_ms=None)),
+            ('100ms', dict(over_budget_excess_ms=1)),
+        ):
+            with self.subTest(label=label, fragment=fragment):
+                budgets = dict(run['frame_budget_streaks'])
+                budgets[label] = dict(budgets[label], **fragment)
+                bad = dict(run, frame_budget_streaks=budgets)
+                with self.assertRaisesRegex(ValueError, 'frame budget timing'):
+                    metrics.compare_runs([run] * 3, [run, run, bad])
 
     def test_compare_repetitions(self):
         def run(fps):
