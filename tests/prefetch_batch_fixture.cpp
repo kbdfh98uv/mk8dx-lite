@@ -13,6 +13,7 @@
 #include <utility>
 #include <thread>
 #include <set>
+#include <span>
 #include <vector>
 #include "src/suyu_cmd/native_gpu/low_spec_parallel.h"
 using u32=std::uint32_t; using u64=std::uint64_t;
@@ -62,6 +63,7 @@ struct DecodedTexture {
     struct { int format=1; struct {unsigned width=16,height=16;} size; struct {int levels=1;} resources; } info;
 };
 struct SampledTexture {bool ok=true; int format=1;};
+/* EXACT_PREFETCH_LIST */
 struct Backend {
     std::vector<u64> deferred_keys;
     std::vector<std::thread> pre_threads; // non-joinable placeholders for opted-in cache tests
@@ -125,7 +127,7 @@ int main(){
     assert(Backend::EstimatePrefetchBytes({1,0,8*mib})==4096);
     for (const size_t count : {0u, 1u, 13u, 97u, 600u, 1100u}) {
         Backend b;
-        std::vector<std::pair<u64,Tegra::Texture::TICEntry>> jobs;
+        std::vector<PrefetchTextureJob> jobs;
         std::set<u64> expected;
         const auto done = count / 3;
         for (size_t i = 0; i < count; ++i) {
@@ -149,7 +151,7 @@ int main(){
     }
     if (std::getenv("KARTRECOMP_TEST_BATCH_RSS")) {
         Backend b;b.stress=true;b.scenario=2;b.pre_threads.emplace_back();
-        std::vector<std::pair<u64,Tegra::Texture::TICEntry>> jobs;
+        std::vector<PrefetchTextureJob> jobs;
         for (u64 i=1;i<=12;++i) jobs.push_back({i,{i,1,16*mib}});
         b.PrefetchTextures(jobs);
         assert(b.order.size()==12&&b.live_bytes==0);
@@ -175,7 +177,7 @@ int main(){
     for(int mode=0;mode<3;++mode)for(unsigned n=2;n<=129;++n){
         Backend b;b.scenario=mode;
         if (mode) b.pre_threads.emplace_back();
-        std::vector<std::pair<u64,Tegra::Texture::TICEntry>> jobs;
+        std::vector<PrefetchTextureJob> jobs;
         for(u64 i=1;i<=n;++i)jobs.push_back({i,{i}});
         const unsigned defaults_before = DecodedTexture::defaults.load();
         b.PrefetchTextures(jobs);

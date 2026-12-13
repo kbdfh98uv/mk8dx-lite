@@ -222,6 +222,8 @@ def main():
               (patches / '0125-store-queued-pipeline-attachments-in-arenas.patch').read_text())
         apply('native-zero-texture-sampling.patch',
               (patches / '0126-skip-redundant-zero-texture-hashing.patch').read_text())
+        apply('native-inline-texture-prefetch-list.patch',
+              (patches / '0127-keep-short-texture-prefetch-lists-inline.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         assert 'texture_prefetch_deferred_bursts,texture_deferred_skipped_draws' in uint_source
         assert 'textures_deferred_frames, skip_deferred);' in uint_source
@@ -655,7 +657,10 @@ int main(){
         start_prefetch = uint_source.index('    static u32 TextureBatchMiB(')
         end_prefetch = uint_source.index('    /// Recorder:', start_prefetch)
         prefetch_test = root / 'prefetch_batch.cpp'
+        list_begin = uint_source.index('    struct PrefetchTextureJob {')
+        list_end = uint_source.index('    /// Translates the frame', list_begin)
         prefetch_test.write_text((ROOT / 'tests/prefetch_batch_fixture.cpp').read_text().replace(
+            '/* EXACT_PREFETCH_LIST */', uint_source[list_begin:list_end]).replace(
             '/* PATCHED_PREFETCH */', uint_source[start_prefetch:end_prefetch]))
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-pthread',
                         '-Wall', '-Wextra', '-Werror', '-I', str(root), str(prefetch_test),

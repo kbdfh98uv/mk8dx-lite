@@ -1,0 +1,94 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4141,6 +4141,36 @@
+         std::optional<ankerl::unordered_dense::set<u64>> dense;
+     };
+
++    struct PrefetchTextureJob {
++        u64 first;
++        Tegra::Texture::TICEntry second;
++    };
++
++    // Preserve discovery order without allocating for small bursts. Larger
++    // bursts continue in a single contiguous vector, released after the frame.
++    class PrefetchTextureJobs {
++        std::array<PrefetchTextureJob, 8> small;
++        size_t count = 0;
++        std::vector<PrefetchTextureJob> overflow;
++    public:
++        void Push(u64 key, const Tegra::Texture::TICEntry& tic) {
++            if (count <= small.size()) {
++                if (count < small.size()) {
++                    small[count++] = {key, tic};
++                    return;
++                }
++                overflow.reserve(small.size() * 2);
++                overflow.insert(overflow.end(), small.begin(), small.end());
++                ++count; // saturated: all subsequent jobs go directly to the vector
++            }
++            overflow.emplace_back(key, tic);
++        }
++        std::span<const PrefetchTextureJob> View() const {
++            if (count > small.size()) return overflow;
++            return {small.data(), count};
++        }
++    };
++
+     /// Translates the frame's not-yet-built programs on several threads before
+     /// the frame is recorded: a course's first frame brings a few hundred, which
+     /// serially stalled the render thread for 300+ ms. Each program is translated
+@@ -4168,7 +4198,7 @@
+         static const bool no_prefetch = std::getenv("KARTRECOMP_NATIVE_NOPREFETCH") != nullptr;
+         TextureIdSet seen_ids;
+         PrefetchTextureKeySet tex_keys;
+-        std::vector<std::pair<u64, Tegra::Texture::TICEntry>> tex_jobs;
++        PrefetchTextureJobs tex_jobs;
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+             switch (c.op) {
+@@ -4228,7 +4258,7 @@
+         }
+         if (!no_prefetch) {
+             Profile::Scope ps{prof, Profile::PrebuildTextures};
+-            PrefetchTextures(tex_jobs);
++            PrefetchTextures(tex_jobs.View());
+         }
+         if (jobs.size() < 2) {
+             return; // one program: building it inline costs the same
+@@ -4399,7 +4429,7 @@
+
+     /// A texture the frame binds that is neither uploaded yet nor a native render
+     /// target: decode it ahead of recording.
+-    void QueueTexturePrefetch(u32 id, std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs,
++    void QueueTexturePrefetch(u32 id, PrefetchTextureJobs& jobs,
+                               PrefetchTextureKeySet& keys) {
+         Tegra::Texture::TICEntry tic{};
+         if (!CachedDescriptor(true, id, &tic)) {
+@@ -4413,7 +4443,7 @@
+         if (FindSampleImage(t)) {
+             return;
+         }
+-        jobs.emplace_back(key, tic);
++        jobs.Push(key, tic);
+     }
+
+     /// Decodes new textures on worker threads (reading and unswizzling a
+@@ -4448,7 +4478,7 @@
+     }
+
+     // Membership only: upload and decode order still come from jobs.
+-    void SetDeferredTextureKeys(const std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs,
++    void SetDeferredTextureKeys(std::span<const PrefetchTextureJob> jobs,
+                                 size_t done) {
+         deferred_keys.reserve(jobs.size() - done);
+         for (size_t i = done; i < jobs.size(); ++i) deferred_keys.push_back(jobs[i].first);
+@@ -4459,7 +4489,7 @@
+         return !deferred_keys.empty() && std::binary_search(deferred_keys.begin(), deferred_keys.end(), key);
+     }
+
+-    void PrefetchTextures(const std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs) {
++    void PrefetchTextures(std::span<const PrefetchTextureJob> jobs) {
+         deferred_keys.clear();
+         // Do not keep an exceptionally large burst's storage for the whole race.
+         if (deferred_keys.capacity() > 1024) std::vector<u64>{}.swap(deferred_keys);

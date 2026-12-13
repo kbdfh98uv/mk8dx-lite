@@ -68,11 +68,11 @@ struct Renderer {
     }
     void DestroyProgram(ProgramEntry&) { ++destroys; }
 /* EXACT_ID_SET */
-    void QueueTexturePrefetch(u32 id, std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs,
+    void QueueTexturePrefetch(u32 id, PrefetchTextureJobs& jobs,
                               PrefetchTextureKeySet& keys) {
-        if (keys.Insert(id % 1024)) jobs.emplace_back(id, Tegra::Texture::TICEntry{id});
+        if (keys.Insert(id % 1024)) jobs.Push(id, Tegra::Texture::TICEntry{id});
     }
-    void PrefetchTextures(const std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs) {
+    void PrefetchTextures(std::span<const PrefetchTextureJob> jobs) {
         for (const auto& item : jobs) prefetched.push_back(item.second.id);
     }
     ProgramEntry BuildProgram(const std::vector<u64>& code, const TextureTable& textures) {
