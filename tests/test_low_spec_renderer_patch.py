@@ -228,6 +228,8 @@ def main():
               (patches / '0128-reuse-texture-batch-boundary-estimates.patch').read_text())
         apply('native-pipeline-walk-state.patch',
               (patches / '0129-copy-only-pipeline-walk-state.patch').read_text())
+        apply('native-program-memo-key.patch',
+              (patches / '0130-borrow-cached-program-stage-keys.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         assert 'texture_prefetch_deferred_bursts,texture_deferred_skipped_draws' in uint_source
         assert 'textures_deferred_frames, skip_deferred);' in uint_source
@@ -263,6 +265,19 @@ def main():
                         '-Werror', '-I', str(root), str(ROOT / 'tests/native_program_lookup_key_fixture.cpp'),
                         '-o', str(key_exe)], check=True)
         subprocess.run([str(key_exe)], check=True)
+        memo_begin = uint_source.index('    ProgramEntry* GetProgram(')
+        memo_end = uint_source.index('    /// A speculative program', memo_begin)
+        assert uint_source.count('last_program = nullptr;\n') == 3
+        assert uint_source.count('last_program_stages = {};') == 3
+        memo_fixture = (ROOT / 'tests/native_program_memo_fixture.cpp').read_text()
+        memo_test = root / 'native_program_memo.cpp'
+        memo_test.write_text(memo_fixture.replace('/* EXACT_KEY */', uint_source[key_begin:uint_begin])
+                                         .replace('/* EXACT_MEMO */', uint_source[memo_begin:memo_end]))
+        memo_exe = root / 'native_program_memo'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(memo_test), '-o', str(memo_exe)], check=True)
+        for memo in ('0', '1'):
+            subprocess.run([str(memo_exe)], env=dict(os.environ, KARTRECOMP_PROGRAM_MEMO=memo), check=True)
         uint_fixture = (ROOT / 'tests/uint_output_mask_fixture.cpp').read_text()
         uint_test = root / 'uint_output_mask_test.cpp'
         uint_test.write_text(uint_fixture.replace('/* EXACT_MASK */', 'using PipelineWalkState = DrawState;\n' + uint_source[uint_begin:uint_end])

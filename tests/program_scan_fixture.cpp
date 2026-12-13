@@ -57,6 +57,7 @@ struct Renderer {
     Profile prof;
     std::map<std::vector<u64>, ProgramEntry, ProgramStagesLess> programs;
     ProgramEntry* last_program = nullptr;
+    std::span<const u64> last_program_stages;
     int speculation_misses = 0, program_failures = 0;
     size_t speculation_checks = 0, destroys = 0;
     std::vector<std::pair<u64, u64>> builds;
@@ -97,7 +98,9 @@ int main() {
     Renderer r;
     r.programs.emplace(std::vector<u64>{1}, Renderer::ProgramEntry{true, true, 15});
     r.programs.emplace(std::vector<u64>{2}, Renderer::ProgramEntry{true, true, 16});
-    r.last_program = &r.programs.at({2});
+    const auto cached = r.programs.find(std::vector<u64>{2});
+    r.last_program = &cached->second;
+    r.last_program_stages = cached->first;
     const std::vector<Command> commands{
         draw, Bind(1), Texture(15), draw, Texture(99), draw, Bind(900, 0x20), draw,
         Bind(2), draw, Texture(16), draw, Bind(2), draw,
@@ -106,7 +109,7 @@ int main() {
     };
     r.PrebuildPrograms(MakeFrame(commands));
     assert(r.speculation_checks == 2 && r.speculation_misses == 1 && r.destroys == 1);
-    assert(!r.programs.at({1}).speculative && r.last_program == nullptr);
+    assert(!r.programs.at({1}).speculative && r.last_program == nullptr && r.last_program_stages.empty());
     if (parallel) {
         assert((r.builds == std::vector<std::pair<u64, u64>>{{2, 99}, {3, 20}, {4, 21}}));
         assert(r.program_failures == 1 && r.programs.at({2}).handle == 99 && r.programs.at({3}).handle == 20);

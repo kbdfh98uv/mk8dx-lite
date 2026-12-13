@@ -1,0 +1,79 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3938,7 +3938,8 @@
+             const char* v = std::getenv("KARTRECOMP_PROGRAM_MEMO");
+             return !(v && v[0] == '0');
+         }();
+-        if (memo && last_program && last_program_mask == uint_mask && last_program_stages == stages) {
++        if (memo && last_program && last_program_mask == uint_mask &&
++            std::equal(stages.begin(), stages.end(), last_program_stages.begin(), last_program_stages.end())) {
+             return last_program;
+         }
+         const auto& datas = ProgramLookupKey(program_key_scratch, stages, uint_mask);
+@@ -3954,19 +3955,18 @@
+                     if (!it->second.ok) ++program_failures;
+                 }
+             }
+-            if (memo && !it->second.speculative) {
+-                last_program = &it->second;
+-                last_program_mask = uint_mask;
+-                last_program_stages = stages;
+-            }
+-            return &it->second;
+-        }
+-        ProgramEntry& entry = it->second;
+-        entry = BuildProgram(stages, st.textures, uint_mask);
+-        if (!entry.ok) {
+-            ++program_failures;
+-        }
+-        return &entry;
++        } else {
++            it->second = BuildProgram(stages, st.textures, uint_mask);
++            if (!it->second.ok) ++program_failures;
++        }
++        if (memo && !it->second.speculative) {
++            last_program = &it->second;
++            last_program_mask = uint_mask;
++            // The map owns immutable stage words. Exclude the integer-output
++            // suffix and drop this view whenever the cached result is cleared.
++            last_program_stages = std::span<const u64>{it->first}.first(stages.size());
++        }
++        return &it->second;
+     }
+
+     /// A speculative program is right when its code is still the code it was
+@@ -4090,6 +4090,7 @@
+                 }
+                 retired_programs.push_back(std::move(it->second));
+                 last_program = nullptr;
++                last_program_stages = {};
+                 programs.erase(it);
+                 ++programs_replaced;
+             }
+@@ -4229,6 +4230,7 @@
+                     } else {
+                         DestroyProgram(it->second);
+                         last_program = nullptr;
++                        last_program_stages = {};
+                         programs.erase(it);
+                         it = programs.end();
+                         ++speculation_misses;
+@@ -10665,6 +10667,7 @@
+
+     void Render(const Frame& frame) {
+         last_program = nullptr;
++        last_program_stages = {};
+         {
+             // Wayland never reports the swapchain out of date on resize (the
+             // compositor just stretches it): follow the window size ourselves.
+@@ -12222,7 +12225,8 @@
+     std::unordered_map<u64, SampledTexture> sampled;
+     ProgramEntry* last_program = nullptr; ///< GetProgram's last answer (see there)
+     u32 last_program_mask = 0;
+-    std::vector<u64> last_program_stages, program_key_scratch;
++    std::span<const u64> last_program_stages;
++    std::vector<u64> program_key_scratch;
+     std::vector<RetiredTexture> retired, retired_prev;
+     std::unordered_map<std::string, VkPipeline> pipelines;
+     bool rendering = false;
