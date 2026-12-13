@@ -1,0 +1,67 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -70,6 +70,7 @@
+ #include <unistd.h>
+ #endif
+
++#include <ankerl/unordered_dense.h>
+ #include <fmt/format.h>
+ #include "common/kart_re_log.h"
+ #include "common/cityhash.h"
+@@ -4099,6 +4100,30 @@
+         }
+     };
+
++    // Small bursts stay on the stack; large ones use the existing dense
++    // hash-set dependency instead of one allocation per key. Only membership
++    // matters here: tex_jobs remains the sole source of upload order.
++    class PrefetchTextureKeySet {
++    public:
++        bool Insert(u64 key) {
++            if (dense) return dense->insert(key).second;
++            const auto end = small.begin() + count;
++            if (std::find(small.begin(), end, key) != end) return false;
++            if (count < small.size()) {
++                small[count++] = key;
++                return true;
++            }
++            dense.emplace(size_t{16});
++            dense->insert(small.begin(), small.end());
++            return dense->insert(key).second;
++        }
++
++    private:
++        std::array<u64, 8> small;
++        size_t count = 0;
++        std::optional<ankerl::unordered_dense::set<u64>> dense;
++    };
++
+     /// Translates the frame's not-yet-built programs on several threads before
+     /// the frame is recorded: a course's first frame brings a few hundred, which
+     /// serially stalled the render thread for 300+ ms. Each program is translated
+@@ -4124,7 +4149,7 @@
+         // Membership only: discovery order is kept in tex_jobs, never in these sets.
+         static const bool no_prefetch = std::getenv("KARTRECOMP_NATIVE_NOPREFETCH") != nullptr;
+         TextureIdSet seen_ids;
+-        std::unordered_set<u64> tex_keys;
++        PrefetchTextureKeySet tex_keys;
+         std::vector<std::pair<u64, Tegra::Texture::TICEntry>> tex_jobs;
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+@@ -4345,13 +4370,13 @@
+     /// A texture the frame binds that is neither uploaded yet nor a native render
+     /// target: decode it ahead of recording.
+     void QueueTexturePrefetch(u32 id, std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs,
+-                              std::unordered_set<u64>& keys) {
++                              PrefetchTextureKeySet& keys) {
+         Tegra::Texture::TICEntry tic{};
+         if (!CachedDescriptor(true, id, &tic)) {
+             return;
+         }
+         const u64 key = TicKey(tic);
+-        if (sampled.contains(key) || !keys.insert(key).second) {
++        if (sampled.contains(key) || !keys.Insert(key)) {
+             return;
+         }
+         const TextureDesc t = Core::NvnHost::LookupTextureId(id);

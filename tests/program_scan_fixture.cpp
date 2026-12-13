@@ -6,11 +6,19 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#if defined(KARTRECOMP_USE_PINNED_DENSE)
+#include <ankerl/unordered_dense.h>
+#else
+// Standalone mock builds do not fetch Suyu's pinned dependency.
+namespace ankerl::unordered_dense { template<class T> using set = std::unordered_set<T>; }
+#endif
 
 using u32 = uint32_t;
 using u64 = uint64_t;
@@ -57,9 +65,10 @@ struct Renderer {
         return e.handle == textures[0][0];
     }
     void DestroyProgram(ProgramEntry&) { ++destroys; }
+/* EXACT_ID_SET */
     void QueueTexturePrefetch(u32 id, std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs,
-                              std::unordered_set<u64>& keys) {
-        if (keys.insert(id).second) jobs.emplace_back(id, Tegra::Texture::TICEntry{id});
+                              PrefetchTextureKeySet& keys) {
+        if (keys.Insert(id % 1024)) jobs.emplace_back(id, Tegra::Texture::TICEntry{id});
     }
     void PrefetchTextures(const std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs) {
         for (const auto& item : jobs) prefetched.push_back(item.second.id);
@@ -69,7 +78,6 @@ struct Renderer {
         build_tables.push_back(textures);
         return {false, code[0] != 4, textures[0][0]};
     }
-/* EXACT_ID_SET */
 /* EXACT_PROGRAM_SCAN */
 };
 
@@ -105,6 +113,30 @@ int main() {
     }
     if (prefetch) assert((r.prefetched == std::vector<u32>{15, 99, 16, 20, 21}));
     else assert(r.prefetched.empty());
+
+    // Compare membership and first occurrence through every promotion size.
+    for (u32 count : {0u, 1u, 7u, 8u, 9u, 16u, 64u, 128u, 512u, 1024u, 4096u}) {
+        Renderer::PrefetchTextureKeySet keys;
+        std::unordered_set<u64> reference;
+        for (u32 i = 0; i < count; ++i) {
+            for (u64 k : {u64(i), u64(i % 19) << 42, UINT64_MAX - i, u64(i)}) {
+                assert(keys.Insert(k) == reference.insert(k).second);
+            }
+        }
+    }
+    {
+        Renderer aliases;
+        std::vector<Command> work;
+        std::vector<u32> expected;
+        for (u32 i = 1; i <= 48; ++i) {
+            work.push_back(Texture(i));
+            work.push_back(Texture(i + 1024)); // different handle ID, same descriptor key
+            expected.push_back(i);
+        }
+        aliases.PrebuildPrograms(MakeFrame(work));
+        if (prefetch) assert(aliases.prefetched == expected);
+        else assert(aliases.prefetched.empty());
+    }
 
     // One miss is still left to the immediate draw, not a worker.
     Renderer single;

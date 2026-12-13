@@ -209,6 +209,7 @@ def main():
         apply('native-exact-image-storage-search.patch', (patches / '0115-reuse-exact-image-search-for-storage-fallback.patch').read_text())
         apply('native-allocated-descriptor-cache-key.patch', (patches / '0116-batch-allocated-descriptor-cache-key-writes.patch').read_text())
         apply('native-borrow-snapshot-jobs.patch', (patches / '0117-borrow-already-partitioned-snapshot-jobs.patch').read_text())
+        apply('native-prefetch-key-membership.patch', (patches / '0118-use-inline-and-dense-texture-prefetch-membership.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         uint_begin = uint_source.index('    static u32 UintOutputMask(')
         uint_end = uint_source.index('    ProgramEntry* GetProgram(', uint_begin)
@@ -560,17 +561,20 @@ int main(){
         layout_begin = source.index('    static constexpr u32 kZeroStream')
         layout_end = source.index('    // ------------------------------------------------------------- programs', layout_begin)
         bitmap_begin = source.index('    class TextureIdSet {')
-        bitmap_end = source.index('    /// Translates the frame', bitmap_begin)
+        bitmap_end = source.index('    // Small bursts stay on the stack', bitmap_begin)
+        prefetch_key_end = source.index('    /// Translates the frame', bitmap_end)
         scan_begin = source.index('    void PrebuildPrograms(')
         scan_end = source.index('    /// Compiles the frame', scan_begin)
         scan_fixture = (ROOT / 'tests/program_scan_fixture.cpp').read_text()
-        scan_fixture = scan_fixture.replace('/* EXACT_ID_SET */', source[bitmap_begin:bitmap_end])
+        scan_fixture = scan_fixture.replace('/* EXACT_ID_SET */', source[bitmap_begin:prefetch_key_end])
         scan_fixture = scan_fixture.replace('/* EXACT_PROGRAM_SCAN */', source[scan_begin:scan_end])
         scan_test = root / 'program_scan.cpp'
         scan_test.write_text(scan_fixture)
         scan_exe = root / 'program_scan'
+        dense_headers = os.environ.get('KARTRECOMP_UNORDERED_DENSE_INCLUDE')
+        dense_flags = ['-I', dense_headers, '-DKARTRECOMP_USE_PINNED_DENSE'] if dense_headers else []
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-pthread',
-                        '-Wall', '-Wextra', '-Werror', str(scan_test), '-o', str(scan_exe)], check=True)
+                        '-Wall', '-Wextra', '-Werror', *dense_flags, str(scan_test), '-o', str(scan_exe)], check=True)
         for prefetch in (False, True):
             for parallel in (False, True):
                 scan_env = dict(os.environ)
@@ -1575,7 +1579,8 @@ int main() {
         subprocess.run([str(root / 'allocated_descriptor_key')], check=True)
         assert source.count('LowSpec::RunJobs(') == 5
         assert 'TextureIdSet seen_ids;' in source
-        assert 'std::unordered_set<u64>& keys)' in source
+        assert 'PrefetchTextureKeySet& keys)' in source
+        assert '!keys.Insert(key)' in source
         queue = exact_block('    bool PrebuildPipelines(', '\n    }')
         assert 'decltype(pipelines) queued;' in queue
         assert queue.index('LowSpec::RunJobs(jobs.size()') < queue.index('pipelines.merge(queued);')
