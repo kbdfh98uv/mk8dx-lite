@@ -226,6 +226,8 @@ def main():
               (patches / '0127-keep-short-texture-prefetch-lists-inline.patch').read_text())
         apply('native-texture-batch-boundary-cost.patch',
               (patches / '0128-reuse-texture-batch-boundary-estimates.patch').read_text())
+        apply('native-pipeline-walk-state.patch',
+              (patches / '0129-copy-only-pipeline-walk-state.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         assert 'texture_prefetch_deferred_bursts,texture_deferred_skipped_draws' in uint_source
         assert 'textures_deferred_frames, skip_deferred);' in uint_source
@@ -263,7 +265,7 @@ def main():
         subprocess.run([str(key_exe)], check=True)
         uint_fixture = (ROOT / 'tests/uint_output_mask_fixture.cpp').read_text()
         uint_test = root / 'uint_output_mask_test.cpp'
-        uint_test.write_text(uint_fixture.replace('/* EXACT_MASK */', uint_source[uint_begin:uint_end])
+        uint_test.write_text(uint_fixture.replace('/* EXACT_MASK */', 'using PipelineWalkState = DrawState;\n' + uint_source[uint_begin:uint_end])
                              .replace('/* EXACT_BIND */', binding))
         uint_exe = root / 'uint_output_mask_test'
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
@@ -635,7 +637,8 @@ int main(){
         settle_end = source.index('    // Keep each worker', settle_begin)
         fixture = (ROOT / 'tests/layout_prebuild_fixture.cpp').read_text()
         fixture = fixture.replace('/* EXACT_VERTEX_MASK */', vertex_mask_source)
-        fixture = fixture.replace('/* EXACT_LAYOUT */', source[layout_begin:layout_end])
+        fixture = fixture.replace('/* EXACT_LAYOUT */',
+                                  'using PipelineWalkState = DrawState;\n' + source[layout_begin:layout_end])
         fixture = fixture.replace('/* EXACT_BITMAP */', source[bitmap_begin:bitmap_end])
         fixture = fixture.replace('/* EXACT_SETTLE */', source[settle_begin:settle_end])
         layout_test = root / 'layout_prebuild.cpp'
@@ -1370,8 +1373,8 @@ int main() {
         assert source.count('WritePipelineRecord(line);') == 1
         # Compile the exact snapshot type against minimal stand-ins for its
         # dependencies, with the original DrawState declaration.
-        start = source.index('    struct DrawState {')
-        stop = source.index('\n    };', start) + len('\n    };')
+        start = source.index('    struct PipelineWalkState {')
+        stop = source.index('\n    };', source.index('    struct DrawState :', start)) + len('\n    };')
         draw_state = source[start:stop]
         start = source.index('    struct PipelineState {')
         stop = source.index('\n    };', start) + len('\n    };')
@@ -1411,7 +1414,18 @@ int main() {
     std::array<VkFormat, 8> seed_formats;
     PipelineVertexArena<Image*> colors{seed_colors};
     PipelineVertexArena<VkFormat> formats{seed_formats};
-    PipelineState snap{st, colors.Keep(st.colors), formats.Keep(st.color_formats)};
+    st.storage[5][15].address = 0x12345678;
+    PipelineWalkState walk = st;
+    PipelineState snap{walk, colors.Keep(walk.colors), formats.Keep(walk.color_formats)};
+    assert(walk.colors.data() != st.colors.data());
+    assert(walk.color_formats.data() != st.color_formats.data());
+    walk.color = 0;
+    walk.colors.clear();
+    assert(st.color == 456 && st.colors.size() == 3);
+    assert(st.storage[5][15].address == 0x12345678);
+    static_assert(sizeof(DrawState) - sizeof(PipelineWalkState) >= 6000);
+    std::printf("Pipeline walk state: %zu -> %zu bytes (excludes vector allocations)\n",
+                sizeof(DrawState), sizeof(PipelineWalkState));
     assert(snap.depth_stencil == st.depth_stencil && snap.color == st.color);
     assert(snap.channel_mask == st.channel_mask && snap.blend == st.blend);
     assert(snap.polygon == st.polygon && snap.polygon_offset == st.polygon_offset);
@@ -1508,7 +1522,8 @@ int main() {
         end = source.index('\n    }', begin) + len('\n    }')
         pipeline_fixture = (ROOT / 'tests/pipeline_key_fixture.cpp').read_text()
         pipeline_test = root / 'pipeline_key_test.cpp'
-        pipeline_test.write_text(pipeline_fixture.replace('/* EXACT_PIPELINE_KEY */', source[begin:end]))
+        pipeline_test.write_text(pipeline_fixture.replace('/* EXACT_PIPELINE_KEY */',
+                                                         'using PipelineWalkState = DrawState;\n' + source[begin:end]))
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', '-I', str(root), str(pipeline_test), '-o', str(root / 'pipeline_key_test')], check=True)
         for normalize in ('0', '1'):
@@ -1631,7 +1646,7 @@ int main() {
         queue = exact_block('    bool PrebuildPipelines(', '\n    }')
         assert 'decltype(pipelines) queued;' in queue
         assert queue.index('LowSpec::RunJobs(jobs.size()') < queue.index('pipelines.merge(queued);')
-        queue_types = queue[queue.index('        struct Job {'):queue.index('        DrawState st = persistent_state;')]
+        queue_types = queue[queue.index('        struct Job {'):queue.index('        PipelineWalkState st = persistent_state;')]
         queue_types = queue_types.replace('        std::vector<u64> program_key;\n', '')
         discover = queue.index('                if (pipelines.contains(key)')
         discover_end = queue.index('\n                continue;\n', discover) + 1

@@ -1,0 +1,119 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3606,17 +3606,12 @@
+     }
+
+     // ------------------------------------------------------------ draw state
+-    struct DrawState {
++    // The pipeline walk shares render-target handling and ordered graphics
++    // state, but never reads guest draw or compute binding tables.
++    struct PipelineWalkState {
+         std::vector<u64> program;
+         std::vector<u32> attribs;
+         std::vector<u32> streams; // stride, divisor pairs
+-        struct Range {
+-            u64 address = 0, size = 0;
+-            u64 snapshot = 0; ///< offset + 1 into Frame::snapshot, or 0
+-        };
+-        std::array<Range, 16> vertex_buffers{};
+-        std::array<std::array<Range, 16>, 6> uniforms{};
+-        std::array<std::array<u64, 32>, 6> textures{};
+         u64 depth_stencil = 0x22; // NVN defaults: depth write on, LESS, test off
+         u64 color = 0x0803'0000;
+         u32 channel_mask = 0xFFFF'FFFF;
+@@ -3629,10 +3624,6 @@
+         float depth_near = 0, depth_far = 1; ///< SetDepthRange
+         bool discard = false; // rasterizer discard: draws produce no fragments
+         u32 uint_output_mask = 0; ///< refreshed whenever color_formats is populated
+-        u64 compute_program = 0;
+-        std::array<std::array<Range, 16>, 6> storage{};
+-        s32 viewport[4]{0, 0, 1920, 1080};
+-        s32 scissor[4]{0, 0, 1920, 1080};
+         std::vector<Image*> colors;
+         std::vector<VkFormat> color_formats; ///< format each target is used as (aliasing)
+         std::vector<u32> color_levels;       ///< mip level each target renders into
+@@ -3647,6 +3638,20 @@
+         u32 depth_layer = 0;
+     };
+
++    struct DrawState : PipelineWalkState {
++        struct Range {
++            u64 address = 0, size = 0;
++            u64 snapshot = 0; ///< offset + 1 into Frame::snapshot, or 0
++        };
++        std::array<Range, 16> vertex_buffers{};
++        std::array<std::array<Range, 16>, 6> uniforms{};
++        std::array<std::array<u64, 32>, 6> textures{};
++        u64 compute_program = 0;
++        std::array<std::array<Range, 16>, 6> storage{};
++        s32 viewport[4]{0, 0, 1920, 1080};
++        s32 scissor[4]{0, 0, 1920, 1080};
++    };
++
+     // The pipeline compiler and its recorder need only these fields. Keep
+     // independent snapshots for queued jobs without copying guest bindings.
+     struct PipelineState {
+@@ -3661,7 +3666,7 @@
+         std::span<const VkFormat> color_formats;
+         Image* depth;
+
+-        PipelineState(const DrawState& st, std::span<Image* const> targets,
++        PipelineState(const PipelineWalkState& st, std::span<Image* const> targets,
+                       std::span<const VkFormat> formats)
+             : depth_stencil(st.depth_stencil), color(st.color), channel_mask(st.channel_mask),
+               blend(st.blend), polygon(st.polygon), polygon_offset(st.polygon_offset),
+@@ -3671,7 +3676,7 @@
+
+     /// Render targets of a SetRenderTargets into the draw state (images created
+     /// on first use). Shared by the frame and its pipeline pre-pass.
+-    void ApplyRenderTargets(DrawState& st, const Command& c, bool report) {
++    void ApplyRenderTargets(PipelineWalkState& st, const Command& c, bool report) {
+         st.colors.clear();
+         st.color_formats.clear();
+         st.color_levels.clear();
+@@ -3771,7 +3776,7 @@
+     };
+
+     /// `out` keeps its capacity across draws, including the pipeline prebuild walk.
+-    static void ComputeVertexLayoutInto(const ProgramEntry::Stage& vs, const DrawState& st, VertexLayout& out) {
++    static void ComputeVertexLayoutInto(const ProgramEntry::Stage& vs, const PipelineWalkState& st, VertexLayout& out) {
+         out.attrs.clear();
+         out.binds.clear();
+         out.streams.clear();
+@@ -3821,7 +3826,7 @@
+         VertexLayout layout;
+     };
+
+-    const VertexLayout& CachedVertexLayout(const ProgramEntry::Stage& vs, const DrawState& st) {
++    const VertexLayout& CachedVertexLayout(const ProgramEntry::Stage& vs, const PipelineWalkState& st) {
+         static const bool enabled = [] {
+             const char* v = std::getenv("KARTRECOMP_NATIVE_LAYOUT_CACHE");
+             return v && *v == '1';
+@@ -3910,7 +3915,7 @@
+     }
+
+     /// Bit i: color target i is an unsigned-integer format (shader outputs uint).
+-    static u32 UintOutputMask(const DrawState& st) {
++    static u32 UintOutputMask(const PipelineWalkState& st) {
+         u32 mask = 0;
+         for (size_t i = 0; i < st.color_formats.size() && i < 8; ++i) {
+             switch (st.color_formats[i]) {
+@@ -4336,7 +4341,7 @@
+         // Reuse lookup storage across draws; only new jobs own copies.
+         std::vector<u64> program_key;
+         std::string key;
+-        DrawState st = persistent_state;
++        PipelineWalkState st = persistent_state;
+         std::optional<u32> checked_topology;
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+@@ -5207,7 +5212,7 @@
+
+     /// Everything that shapes a pipeline object.
+
+-    static void PipelineKeyInto(std::string& key, const ProgramEntry& prog, const DrawState& st, VkPrimitiveTopology topology,
++    static void PipelineKeyInto(std::string& key, const ProgramEntry& prog, const PipelineWalkState& st, VkPrimitiveTopology topology,
+                                 const std::vector<VkVertexInputAttributeDescription>& attrs,
+                                 const std::vector<VkVertexInputBindingDescription>& binds) {
+         key.clear();

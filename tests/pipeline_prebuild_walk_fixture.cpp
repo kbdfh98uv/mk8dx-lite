@@ -29,7 +29,7 @@ enum class Op {
 enum class DrawKind { Other, Normal };
 using VkFormat = u32;
 struct Image {};
-struct DrawState {
+struct PipelineWalkState {
     std::vector<u64> program;
     std::vector<u32> attribs, streams;
     u64 depth_stencil{}, color{};
@@ -40,11 +40,14 @@ struct DrawState {
     float bias_factor{}, bias_units{}, bias_clamp{}, blend_color[4]{}, depth_near{}, depth_far{};
     bool depth_clamp{}, discard{};
 };
+struct DrawState : PipelineWalkState {
+    std::array<u64, 816> draw_only{};
+};
 struct PipelineState {
-    DrawState value;
+    PipelineWalkState value;
     std::span<Image* const> colors;
     std::span<const VkFormat> formats;
-    PipelineState(const DrawState& st, std::span<Image* const> c, std::span<const VkFormat> f)
+    PipelineState(const PipelineWalkState& st, std::span<Image* const> c, std::span<const VkFormat> f)
         : value(st), colors(c), formats(f) {}
 };
 struct Command {
@@ -81,7 +84,7 @@ struct Backend {
     void PrepareUpscalePoint(const Command&) { ++upscale; }
     void ApplyUiScale(const Command&) { ++ui; }
     Image target_image;
-    void ApplyRenderTargets(DrawState& st, const Command& c, bool report) {
+    void ApplyRenderTargets(PipelineWalkState& st, const Command& c, bool report) {
         assert(!report);
         ++target;
         st.color_id = c.index;
@@ -94,12 +97,12 @@ struct Backend {
         if (raw >= 4) return {};
         return raw;
     }
-    const Layout& CachedVertexLayout(unsigned, const DrawState& st) {
+    const Layout& CachedVertexLayout(unsigned, const PipelineWalkState& st) {
         layout.attrs = st.attribs;
         layout.binds = st.streams;
         return layout;
     }
-    static std::string Key(const DrawState& st, VkPrimitiveTopology t,
+    static std::string Key(const PipelineWalkState& st, VkPrimitiveTopology t,
                            std::span<const u32> attrs, std::span<const u32> binds) {
         std::string key;
         auto add = [&](const auto& v) { key.append(reinterpret_cast<const char*>(&v), sizeof(v)); };
@@ -112,7 +115,7 @@ struct Backend {
         for (auto v : binds) add(v);
         return key;
     }
-    void PipelineKeyInto(std::string& key, const ProgramEntry&, const DrawState& st,
+    void PipelineKeyInto(std::string& key, const ProgramEntry&, const PipelineWalkState& st,
                          VkPrimitiveTopology topology, std::span<const u32> attrs, std::span<const u32> binds) {
         ++key_builds;
         key = Key(st, topology, attrs, binds);
