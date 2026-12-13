@@ -31,7 +31,7 @@ struct DrawState {
     std::vector<u64> program;
     std::vector<u32> attribs, streams;
     u64 depth_stencil{}, color{};
-    u32 channel_mask{}, polygon{}, polygon_offset{}, colors{};
+    u32 channel_mask{}, polygon{}, polygon_offset{}, colors{}, uint_output_mask{};
     std::array<u64, 8> blend{};
     float bias_factor{}, bias_units{}, bias_clamp{}, blend_color[4]{}, depth_near{}, depth_far{};
     bool depth_clamp{}, discard{};
@@ -74,8 +74,8 @@ struct Backend {
         assert(!report);
         ++target;
         st.colors = c.index;
+        st.uint_output_mask = c.index;
     }
-    static u32 UintOutputMask(const DrawState& st) { return st.colors; }
     static void ProgramKeyInto(std::vector<u64>& key, const std::vector<u64>& program, u32 mask) {
         key.assign(program.begin(), program.end());
         key.push_back(mask);

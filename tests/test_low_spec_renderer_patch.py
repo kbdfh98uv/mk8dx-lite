@@ -204,6 +204,24 @@ def main():
                         '-Werror', str(memory_test), '-o', str(memory_exe)], check=True)
         subprocess.run([str(memory_exe)], check=True)
         apply('native-layer-copy-offsets.patch', (patches / '0112-initialize-layer-copy-offsets.patch').read_text())
+        apply('native-uint-output-mask.patch', (patches / '0113-cache-integer-output-mask-on-bind.patch').read_text())
+        uint_source = (root / RENDERER).read_text()
+        uint_begin = uint_source.index('    static u32 UintOutputMask(')
+        uint_end = uint_source.index('    ProgramEntry* GetProgram(', uint_begin)
+        binding = '        st.uint_output_mask = UintOutputMask(st);'
+        assert uint_source.count('st.uint_output_mask = UintOutputMask(st);') == 2
+        targets_begin = uint_source.index('    void ApplyRenderTargets(')
+        assert uint_source.rindex('st.color_formats.push_back(view_format);', targets_begin) < uint_source.index(binding, targets_begin)
+        assert 'const u32 uint_mask = st.uint_output_mask;' in uint_source
+        assert 'ProgramKeyInto(program_key, st.program, st.uint_output_mask);' in uint_source
+        uint_fixture = (ROOT / 'tests/uint_output_mask_fixture.cpp').read_text()
+        uint_test = root / 'uint_output_mask_test.cpp'
+        uint_test.write_text(uint_fixture.replace('/* EXACT_MASK */', uint_source[uint_begin:uint_end])
+                             .replace('/* EXACT_BIND */', binding))
+        uint_exe = root / 'uint_output_mask_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(uint_test), '-o', str(uint_exe)], check=True)
+        subprocess.run([str(uint_exe)], check=True)
         swizzle_begin = source.index("                    // The texture's own channel swizzle")
         swizzle_end = source.index('                    const VkImageView view = SampleViewFor(', swizzle_begin)
         swizzle = source[swizzle_begin:swizzle_end]

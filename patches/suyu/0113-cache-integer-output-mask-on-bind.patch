@@ -1,0 +1,36 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1559,4 +1559,5 @@
+                     st.blend[i] = hex();
+                 }
++                st.uint_output_mask = UintOutputMask(st);
+                 tag("pg");
+                 st.polygon = static_cast<u32>(hex());
+@@ -3579,4 +3580,5 @@
+         float depth_near = 0, depth_far = 1; ///< SetDepthRange
+         bool discard = false; // rasterizer discard: draws produce no fragments
++        u32 uint_output_mask = 0; ///< refreshed whenever color_formats is populated
+         u64 compute_program = 0;
+         std::array<std::array<Range, 16>, 6> storage{};
+@@ -3690,4 +3692,6 @@
+             }
+         }
++        // This depends on the final attachment formats, not each draw.
++        st.uint_output_mask = UintOutputMask(st);
+         // Split-screen: a view's tonemap into the output-size picture with the scene's smaller depth target still bound: without it. Bound,
+         // the shared depth image would be recreated at the other size, twice a frame. (Not on other screens: the end-of-Grand-Prix
+@@ -3860,5 +3864,5 @@
+     ProgramEntry* GetProgram(const std::vector<u64>& stages, const DrawState& st) {
+         // Integer-output variants get their own entry (key = stages + marker + mask).
+-        const u32 uint_mask = UintOutputMask(st);
++        const u32 uint_mask = st.uint_output_mask;
+         // Consecutive draws mostly use the same program: skip the key and the map search then. The pointer is dropped
+         // whenever an entry is erased and at each frame's start (KARTRECOMP_PROGRAM_MEMO=0: off).
+@@ -4250,5 +4254,5 @@
+                 if (checked_topology && *checked_topology == raw_topology) continue;
+                 checked_topology = raw_topology;
+-                ProgramKeyInto(program_key, st.program, UintOutputMask(st));
++                ProgramKeyInto(program_key, st.program, st.uint_output_mask);
+                 const auto it = programs.find(program_key);
+                 if (it == programs.end() || !it->second.ok || it->second.unsupported_resources) continue;
