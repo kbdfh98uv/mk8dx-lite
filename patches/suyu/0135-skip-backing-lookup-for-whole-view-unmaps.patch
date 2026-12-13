@@ -1,0 +1,30 @@
+diff --git a/src/common/host_memory.cpp b/src/common/host_memory.cpp
+index a543cf4..bf68f71 100644
+--- a/src/common/host_memory.cpp
++++ b/src/common/host_memory.cpp
+@@ -464,10 +464,13 @@ private:
+         ASSERT(unmap_end <= placeholder_end && unmap_end > placeholder_begin);
+ 
+-        const auto host_pointer_it = placeholder_host_pointers.find(placeholder_begin);
+-        ASSERT(host_pointer_it != placeholder_host_pointers.end());
+-        const size_t host_offset = host_pointer_it->second;
+-
+         const bool split_left = unmap_begin > placeholder_begin;
+         const bool split_right = unmap_end < placeholder_end;
++        // Only fragments that will be mapped again need the original backing offset.
++        size_t host_offset{};
++        if (split_left || split_right) {
++            const auto host_pointer_it = placeholder_host_pointers.find(placeholder_begin);
++            ASSERT(host_pointer_it != placeholder_host_pointers.end());
++            host_offset = host_pointer_it->second;
++        }
+ 
+         if (!pfn_UnmapViewOfFile2(process, virtual_base + placeholder_begin,
+@@ -559,5 +562,6 @@ private:
+ 
+     void UntrackPlaceholder(boost::icl::separate_interval_set<size_t>::iterator it) {
+-        placeholder_host_pointers.erase(it->lower());
++        [[maybe_unused]] const auto removed = placeholder_host_pointers.erase(it->lower());
++        ASSERT(removed == 1);
+         placeholders.erase(it);
+     }
