@@ -1,0 +1,55 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3657,14 +3657,15 @@
+         u32 polygon;
+         u32 polygon_offset;
+         bool depth_clamp;
+-        std::vector<Image*> colors;
+-        std::vector<VkFormat> color_formats;
++        std::span<Image* const> colors;
++        std::span<const VkFormat> color_formats;
+         Image* depth;
+
+-        explicit PipelineState(const DrawState& st)
++        PipelineState(const DrawState& st, std::span<Image* const> targets,
++                      std::span<const VkFormat> formats)
+             : depth_stencil(st.depth_stencil), color(st.color), channel_mask(st.channel_mask),
+               blend(st.blend), polygon(st.polygon), polygon_offset(st.polygon_offset),
+-              depth_clamp(st.depth_clamp), colors(st.colors), color_formats(st.color_formats),
++              depth_clamp(st.depth_clamp), colors(targets), color_formats(formats),
+               depth(st.depth) {}
+     };
+
+@@ -4263,6 +4264,7 @@
+         std::span<T> tail;
+         size_t next = 0;
+     public:
++        explicit PipelineVertexArena(std::span<T> initial = {}) : tail(initial) {}
+         std::span<const T> Keep(std::span<const T> input) {
+             if (input.empty()) return {};
+             if (input.size() > tail.size()) {
+@@ -4292,6 +4294,12 @@
+         std::vector<Job> jobs;
+         PipelineVertexArena<VkVertexInputAttributeDescription> queued_attrs;
+         PipelineVertexArena<VkVertexInputBindingDescription> queued_binds;
++        // The arena blocks stay alive until all workers join. Each job sees
++        // the active attachment order and formats at discovery, not the mutable walk state.
++        std::array<Image*, 8> inline_colors;
++        std::array<VkFormat, 8> inline_formats;
++        PipelineVertexArena<Image*> queued_colors{inline_colors};
++        PipelineVertexArena<VkFormat> queued_formats{inline_formats};
+         // Each pipeline key is owned by one map node until it joins the cache.
+         // Rehashing queued preserves references to its elements.
+         decltype(pipelines) queued;
+@@ -4360,7 +4368,9 @@
+                 if (!inserted) continue;
+                 // Only misses own vertex descriptions. Stream indices are needed
+                 // for Draw's buffer binding, not for pipeline creation.
+-                jobs.push_back({&pending->second, &it->second, PipelineState{st}, *topology,
++                jobs.push_back({&pending->second, &it->second,
++                                PipelineState{st, queued_colors.Keep(st.colors),
++                                              queued_formats.Keep(st.color_formats)}, *topology,
+                                 queued_attrs.Keep(layout.attrs), queued_binds.Keep(layout.binds)});
+                 continue;
+             }

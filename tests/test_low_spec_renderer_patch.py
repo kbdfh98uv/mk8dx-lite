@@ -218,6 +218,8 @@ def main():
               (patches / '0122-log-prefetch-deferrals-and-skipped-draws.patch').read_text())
         apply('native-prebuild-shader-stage-views.patch', (patches / '0123-borrow-prebuild-shader-stage-views.patch').read_text())
         apply('native-program-lookup-key.patch', (patches / '0124-skip-ordinary-program-key-copies.patch').read_text())
+        apply('native-pipeline-attachment-arena.patch',
+              (patches / '0125-store-queued-pipeline-attachments-in-arenas.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         assert 'texture_prefetch_deferred_bursts,texture_deferred_skipped_draws' in uint_source
         assert 'textures_deferred_frames, skip_deferred);' in uint_source
@@ -1357,9 +1359,14 @@ int main() {
         start = source.index('    struct PipelineState {')
         stop = source.index('\n    };', start) + len('\n    };')
         snapshot = source[start:stop]
+        arena_begin = source.index('    template <class T>\n    class PipelineVertexArena')
+        arena_end = source.index('\n    };', arena_begin) + len('\n    };')
         state_test = root / 'state_test.cpp'
         state_test.write_text(r'''
+#include <algorithm>
 #include <array>
+#include <memory>
+#include <span>
 #include <cassert>
 #include <cstdint>
 #include <vector>
@@ -1369,7 +1376,7 @@ using u32 = std::uint32_t;
 using s32 = std::int32_t;
 struct Image {};
 using VkFormat = int;
-''' + draw_state + '\n' + snapshot + r'''
+''' + draw_state + '\n' + snapshot + '\n' + source[arena_begin:arena_end] + r'''
 int main() {
     Image a, b;
     DrawState st;
@@ -1383,13 +1390,21 @@ int main() {
     st.colors = {&a, nullptr, &b};
     st.color_formats = {1,2,3};
     st.depth = &b;
-    PipelineState snap{st};
+    std::array<Image*, 8> seed_colors;
+    std::array<VkFormat, 8> seed_formats;
+    PipelineVertexArena<Image*> colors{seed_colors};
+    PipelineVertexArena<VkFormat> formats{seed_formats};
+    PipelineState snap{st, colors.Keep(st.colors), formats.Keep(st.color_formats)};
     assert(snap.depth_stencil == st.depth_stencil && snap.color == st.color);
     assert(snap.channel_mask == st.channel_mask && snap.blend == st.blend);
     assert(snap.polygon == st.polygon && snap.polygon_offset == st.polygon_offset);
     assert(snap.depth_clamp == st.depth_clamp && snap.depth == st.depth);
-    assert(snap.colors == st.colors && snap.color_formats == st.color_formats);
-    st.colors.clear(); st.color_formats.clear(); st.depth = nullptr; st.blend.fill(0);
+    assert(std::equal(snap.colors.begin(), snap.colors.end(), st.colors.begin(), st.colors.end()));
+    assert(std::equal(snap.color_formats.begin(), snap.color_formats.end(),
+                      st.color_formats.begin(), st.color_formats.end()));
+    decltype(st.colors){}.swap(st.colors);
+    decltype(st.color_formats){}.swap(st.color_formats);
+    st.depth = nullptr; st.blend.fill(0);
     assert(snap.colors.size() == 3 && snap.colors[0] == &a && snap.colors[1] == nullptr);
     assert(snap.color_formats.size() == 3 && snap.color_formats[2] == 3);
     assert(snap.depth == &b && snap.blend[7] == 8);

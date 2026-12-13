@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -15,7 +16,20 @@
 using VkPipeline = std::uint64_t;
 constexpr VkPipeline VK_NULL_HANDLE = 0;
 struct ProgramEntry {};
-struct PipelineState { int state; };
+using VkFormat = unsigned;
+struct Image {};
+struct DrawState {
+    int state = 3;
+    std::vector<Image*> colors;
+    std::vector<VkFormat> color_formats;
+};
+struct PipelineState {
+    int state;
+    std::span<Image* const> colors;
+    std::span<const VkFormat> formats;
+    PipelineState(const DrawState& st, std::span<Image* const> c, std::span<const VkFormat> f)
+        : state(st.state), colors(c), formats(f) {}
+};
 using VkPrimitiveTopology = unsigned;
 using VkVertexInputAttributeDescription = unsigned;
 using VkVertexInputBindingDescription = unsigned;
@@ -28,7 +42,10 @@ static bool Prebuild(Map& live, const std::vector<std::string>& input, bool no_p
                      std::vector<std::size_t>& scheduled, unsigned& pipeline_failures) {
     const std::unordered_map<unsigned, ProgramEntry> p{{1, {}}};
     const auto it = p.begin();
-    const int st = 3;
+    DrawState st;
+    std::array<Image, 8> images;
+    std::vector<std::vector<Image*>> expected_colors;
+    std::vector<std::vector<VkFormat>> expected_formats;
     const auto topology = &it->first;
     std::vector<Layout> layouts;
     Map pipelines;
@@ -39,11 +56,22 @@ static bool Prebuild(Map& live, const std::vector<std::string>& input, bool no_p
         Layout layout;
         for (unsigned j = 0; j < i % 33; ++j) layout.attrs.push_back(i * 33 + j);
         for (unsigned j = 0; j < i % 18; ++j) layout.binds.push_back(i * 18 + j);
+        st.colors.clear();
+        st.color_formats.clear();
+        for (unsigned j = 0; j < i % 9; ++j) {
+            st.colors.push_back((i + j) % 3 == 0 ? nullptr : &images[j]);
+            st.color_formats.push_back(100 * i + j);
+        }
         /* EXACT_QUEUE_DISCOVERY */
+        expected_colors.push_back(st.colors);
+        expected_formats.push_back(st.color_formats);
         layouts.push_back(std::move(layout));
         scheduled.push_back(i);
     }
     /* EXACT_FINISH_WALK */
+    // Invalidate the walk's backing vectors before any worker reads the snapshots.
+    decltype(st.colors){}.swap(st.colors);
+    decltype(st.color_formats){}.swap(st.color_formats);
     const auto build = [&](std::size_t start) {
         for (std::size_t i = start; i < jobs.size(); i += 3) {
             const auto CreatePipeline = [&](const ProgramEntry& prog, PipelineState s, VkPrimitiveTopology prim,
@@ -51,6 +79,8 @@ static bool Prebuild(Map& live, const std::vector<std::string>& input, bool no_p
                 assert(&prog == &it->second && s.state == 3 && prim == 1);
                 assert(std::equal(attrs.begin(), attrs.end(), layouts[i].attrs.begin(), layouts[i].attrs.end()));
                 assert(std::equal(binds.begin(), binds.end(), layouts[i].binds.begin(), layouts[i].binds.end()));
+                assert(std::equal(s.colors.begin(), s.colors.end(), expected_colors[i].begin(), expected_colors[i].end()));
+                assert(std::equal(s.formats.begin(), s.formats.end(), expected_formats[i].begin(), expected_formats[i].end()));
                 // Null is an attempted-but-failed pipeline, not a lookup miss.
                 return i % 7 == 0 ? VK_NULL_HANDLE : i + 100;
             };

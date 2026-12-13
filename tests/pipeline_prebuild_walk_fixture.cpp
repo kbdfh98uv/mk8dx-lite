@@ -27,16 +27,26 @@ enum class Op {
     DepthClamp, BlendColor, DepthRange, RasterizerDiscard, Texture,
 };
 enum class DrawKind { Other, Normal };
+using VkFormat = u32;
+struct Image {};
 struct DrawState {
     std::vector<u64> program;
     std::vector<u32> attribs, streams;
     u64 depth_stencil{}, color{};
-    u32 channel_mask{}, polygon{}, polygon_offset{}, colors{}, uint_output_mask{};
+    u32 channel_mask{}, polygon{}, polygon_offset{}, color_id{}, uint_output_mask{};
+    std::vector<Image*> colors;
+    std::vector<VkFormat> color_formats;
     std::array<u64, 8> blend{};
     float bias_factor{}, bias_units{}, bias_clamp{}, blend_color[4]{}, depth_near{}, depth_far{};
     bool depth_clamp{}, discard{};
 };
-struct PipelineState { DrawState value; };
+struct PipelineState {
+    DrawState value;
+    std::span<Image* const> colors;
+    std::span<const VkFormat> formats;
+    PipelineState(const DrawState& st, std::span<Image* const> c, std::span<const VkFormat> f)
+        : value(st), colors(c), formats(f) {}
+};
 struct Command {
     Op op;
     DrawKind draw = DrawKind::Normal;
@@ -70,10 +80,13 @@ struct Backend {
     void RunSupersamplePoint(bool) { ++supersample; }
     void PrepareUpscalePoint(const Command&) { ++upscale; }
     void ApplyUiScale(const Command&) { ++ui; }
+    Image target_image;
     void ApplyRenderTargets(DrawState& st, const Command& c, bool report) {
         assert(!report);
         ++target;
-        st.colors = c.index;
+        st.color_id = c.index;
+        st.colors = {&target_image, nullptr};
+        st.color_formats = {33 + c.index, 0};
         st.uint_output_mask = c.index;
     }
 /* EXACT_PROGRAM_LOOKUP_KEY */
@@ -91,7 +104,7 @@ struct Backend {
         std::string key;
         auto add = [&](const auto& v) { key.append(reinterpret_cast<const char*>(&v), sizeof(v)); };
         for (auto n : st.program) add(n);
-        add(t); add(st.color); add(st.colors); add(st.depth_stencil); add(st.channel_mask);
+        add(t); add(st.color); add(st.color_id); add(st.depth_stencil); add(st.channel_mask);
         add(st.polygon); add(st.polygon_offset); add(st.blend); add(st.bias_factor); add(st.bias_units);
         add(st.bias_clamp); add(st.depth_clamp); add(st.blend_color); add(st.depth_near); add(st.depth_far);
         add(attrs.size()); add(binds.size());
@@ -106,6 +119,8 @@ struct Backend {
     }
     VkPipeline CreatePipeline(const ProgramEntry&, const PipelineState& st, VkPrimitiveTopology topology,
                               std::span<const u32> attrs, std::span<const u32> binds) {
+        assert(std::equal(st.colors.begin(), st.colors.end(), st.value.colors.begin(), st.value.colors.end()));
+        assert(std::equal(st.formats.begin(), st.formats.end(), st.value.color_formats.begin(), st.value.color_formats.end()));
         built.push_back(Key(st.value, topology, attrs, binds));
         return built.size() - 1;
     }
