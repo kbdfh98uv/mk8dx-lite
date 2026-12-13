@@ -147,6 +147,17 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(result['candidate_samples'], [4, 4, 4])
             self.assertEqual(result['baseline_host_swap_io'], [None]*3)
             self.assertEqual(result['candidate_host_memory_pressure'], [None]*3)
+            self.assertEqual(result['baseline_host_cpu_pressure'], [None]*3)
+            self.assertEqual(result['candidate_host_io_pressure'], [None]*3)
+            for i, path in enumerate(b):
+                self.write_psi(path, [f'some total={1000 + j*i}' for j in range(6)], resource='cpu')
+                self.write_psi(path, [(1000 + j*20, 300 + j) for j in range(6)], resource='io')
+            psi = metrics.compare_resources(a, b, 1, 5, 1.5)
+            self.assertEqual(psi['candidate_host_cpu_pressure'],
+                             [dict(some_ms=i*.003, sampled_s=3) for i in range(3)])
+            self.assertEqual(psi['candidate_host_io_pressure'],
+                             [dict(some_ms=.06, full_ms=.003, sampled_s=3)]*3)
+            self.assertEqual(psi['metrics'], result['metrics'])
             self.assertEqual(result['metrics']['peak_pss_kib']['baseline'], [1004, 1005, 1006])
             self.assertEqual(result['metrics']['peak_pss_kib']['delta_kib'], -100)
             self.assertEqual(result['metrics']['peak_pss_kib']['screen'], 'improved')
@@ -420,20 +431,20 @@ class MetricsTests(unittest.TestCase):
                 metrics.resource_stats(path, 1, 5, 1.5)
 
     @staticmethod
-    def write_memory_psi(path, values):
+    def write_psi(path, values, *, resource='memory'):
         rows = [json.loads(line) for line in path.read_text().splitlines()]
         for row, value in zip(rows, values):
             raw = value if not isinstance(value, tuple) else (
                 f'some avg10=99.00 avg60=0.00 avg300=0.00 total={value[0]}\n'
                 f'full avg10=99.00 avg60=0.00 avg300=0.00 total={value[1]}')
-            row.setdefault('gpu', {}).setdefault('system_pressure', {})['memory'] = raw
+            row.setdefault('gpu', {}).setdefault('system_pressure', {})[resource] = raw
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
 
     def test_memory_pressure_uses_only_contained_samples_and_not_rolling_averages(self):
         with tempfile.TemporaryDirectory() as tmp:
             present, resources = self.matched_capture(Path(tmp), 0, fast=False)
             self.write_sampler_cost(resources, [4]*8 + [250, 4, 4])
-            self.write_memory_psi(resources, [(1, 0)] + [(10000+j*3500, 1000+j*1000) for j in range(7)]
+            self.write_psi(resources, [(1, 0)] + [(10000+j*3500, 1000+j*1000) for j in range(7)]
                                   + [(1000000, 500000)]*3)
             result = metrics.timeline(present, resources, 10, 210, .75)['resources']
             self.assertEqual(result['host_memory_pressure'],
@@ -445,15 +456,38 @@ class MetricsTests(unittest.TestCase):
             path = self.resource_file(Path(tmp) / 'resources', 1000)
             summary = lambda: metrics.resource_stats(path, 1, 5, 1.5)
             self.assertIsNone(summary()['host_memory_pressure'])
-            self.write_memory_psi(path, [(10000, 100)]*6)
+            self.write_psi(path, [(10000, 100)]*6)
             self.assertEqual(summary()['host_memory_pressure'], dict(some_ms=0, full_ms=0, sampled_s=3))
             for bad in (None, 'some total=10000', 'some total=1 total=2\nfull total=0',
                         'some total=-1\nfull total=0', 'some total=²\nfull total=0',
                         'some total=10000\nfull total=100\nfull total=100', (9999, 100)):
                 with self.subTest(bad=bad):
-                    self.write_memory_psi(path, [(10000, 100)]*2 + [bad] + [(20000, 200)]*3)
+                    self.write_psi(path, [(10000, 100)]*2 + [bad] + [(20000, 200)]*3)
                     self.assertIsNone(summary()['host_memory_pressure'])
                     self.assertEqual(summary()['peak_pss_kib'], 1004)
+
+    def test_cpu_and_io_pressure_are_independent_and_cpu_has_no_full(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.resource_file(Path(tmp) / 'resources', 1000)
+            summary = lambda: metrics.resource_stats(path, 1, 5, 1.5)
+            self.write_psi(path, [f'some total={1000 + j*500}\nfull total=garbage' for j in range(6)],
+                           resource='cpu')
+            self.write_psi(path, [(10000, 100)]*6, resource='io')
+            self.assertEqual(summary()['host_cpu_pressure'], dict(some_ms=1.5, sampled_s=3))
+            self.assertEqual(summary()['host_io_pressure'], dict(some_ms=0, full_ms=0, sampled_s=3))
+            self.assertIsNone(summary()['host_memory_pressure'])
+            for bad in (None, 'some total=1000', 'full total=1', (9999, 100)):
+                with self.subTest(bad=bad):
+                    self.write_psi(path, [(10000, 100)]*2 + [bad] + [(20000, 100)]*3, resource='io')
+                    self.assertIsNone(summary()['host_io_pressure'])
+                    self.assertEqual(summary()['host_cpu_pressure'], dict(some_ms=1.5, sampled_s=3))
+            for bad in (None, 'full total=0', 'some total=1 total=2', 'some total=999'):
+                with self.subTest(bad=bad):
+                    self.write_psi(path, [(10000, 100)]*6, resource='io')
+                    self.write_psi(path, ['some total=1000']*2 + [bad] + ['some total=2000']*3,
+                                   resource='cpu')
+                    self.assertIsNone(summary()['host_cpu_pressure'])
+                    self.assertEqual(summary()['host_io_pressure'], dict(some_ms=0, full_ms=0, sampled_s=3))
 
     def test_sampler_gate_rejects_incomplete_costs_and_applies_to_each_repetition(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -494,7 +528,9 @@ class MetricsTests(unittest.TestCase):
                    '--max-gap', '.75', '--drm-driver', 'i915', '--drm-counter', 'drm-resident-memory']
             for i, (present, resources) in enumerate(paths):
                 self.write_host_swap(resources, [(j * i, 200 + j * 2) for j in range(11)])
-                self.write_memory_psi(resources, [(j * i * 1000, j * 500) for j in range(11)])
+                self.write_psi(resources, [(j * i * 1000, j * 500) for j in range(11)])
+                self.write_psi(resources, [f'some total={j * i * 100}' for j in range(11)], resource='cpu')
+                self.write_psi(resources, [(j * i * 10, j * 5) for j in range(11)], resource='io')
                 rows = [json.loads(line) for line in resources.read_text().splitlines()]
                 for j, row in enumerate(rows):
                     cpu = row['engine_cpu']
@@ -521,7 +557,12 @@ class MetricsTests(unittest.TestCase):
                              dict(in_pages=15, out_pages=10, sampled_s=2.5))
             self.assertEqual(report['runs']['candidate'][0]['host_memory_pressure'],
                              dict(some_ms=15, full_ms=2.5, sampled_s=2.5))
-            self.assertNotIn('host_memory_pressure', report['resources'])
+            self.assertEqual(report['runs']['candidate'][0]['host_cpu_pressure'],
+                             dict(some_ms=1.5, sampled_s=2.5))
+            self.assertEqual(report['runs']['candidate'][0]['host_io_pressure'],
+                             dict(some_ms=.15, full_ms=.025, sampled_s=2.5))
+            for resource in ('memory', 'cpu', 'io'):
+                self.assertNotIn(f'host_{resource}_pressure', report['resources'])
             self.assertEqual(report['runs']['candidate'][0]['engine_page_faults'],
                              dict(minor=60, major=5, sampled_s=2.5))
             self.assertNotIn('engine_page_faults', report['resources'])

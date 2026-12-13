@@ -152,16 +152,19 @@ than treating them as an optimization score.
 
 For A/B comparison, run `tools/low-spec-metrics.py compare --baseline BASE1.json BASE2.json BASE3.json BASE4.json BASE5.json --candidate FORK1.json FORK2.json FORK3.json FORK4.json FORK5.json` on the individual `present` summaries. When supplied by every run, p95/p99 durations are compared in milliseconds (lower is better). Regenerate older summaries before mixing them with newer ones. Non-overlap is a screening signal, not proof of significance or whole-project hardware certification.
 
-The resource and timeline reports also show `host_memory_pressure` from
-[Linux PSI](https://docs.kernel.org/accounting/psi.html) per run. `some_ms` is
-the time when at least one task was stalled on memory; `full_ms` is the time
-when all non-idle tasks were stalled on memory. The totals use only complete
-reads between the selected markers, and `sampled_s` is the span between the
-first and last accepted sample starts, not the entire race window. If the
-kernel doesn't expose both counters throughout, or a counter resets, the
-field is null, not zero. This is system-wide context, separate from the game's
-PSS and host swap I/O; it neither identifies the stalled process nor ranks
-the builds. Recording these totals requires no extra sampler reads.
+The resource and timeline reports include system-wide
+[Linux PSI](https://docs.kernel.org/accounting/psi.html) for memory
+(`host_memory_pressure`), CPU scheduling (`host_cpu_pressure`), and I/O
+(`host_io_pressure`). `some_ms` is the time when at least one task was
+waiting on that resource. For memory and I/O, `full_ms` is the time when all
+non-idle tasks were stalled together. CPU has no system-wide `full_ms`,
+even when the kernel prints a zero. These are deltas between the first and
+last complete samples inside the selected window; `sampled_s` is that span,
+not the entire race window. A missing, malformed, or reset counter makes
+only its resource's field null, not zero. This context can help distinguish
+host contention from game resource usage but cannot prove the cause of a
+hitch, identify the stalled process, or rank builds. No extra sampler reads
+are needed; old captures with the raw PSI text also work.
 
 ### Joint Linux A/B: native pacing and resource pressure
 

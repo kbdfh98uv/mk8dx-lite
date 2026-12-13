@@ -400,17 +400,21 @@ def drm_engine_value(counters, counter):
     return busy, count
 
 
-def memory_pressure_totals(row):
+# System-wide CPU 'full' is undefined, even when Linux reports a zero for it.
+HOST_PSI = {'memory': ('some', 'full'), 'cpu': ('some',), 'io': ('some', 'full')}
+
+
+def pressure_totals(row, resource, counters):
     """Read optional system-wide Linux PSI totals (microseconds), not rolling averages."""
     gpu = row.get('gpu')
     pressure = gpu.get('system_pressure') if isinstance(gpu, dict) else None
-    raw = pressure.get('memory') if isinstance(pressure, dict) else None
+    raw = pressure.get(resource) if isinstance(pressure, dict) else None
     if not isinstance(raw, str):
         return None
     totals = {}
     for line in raw.splitlines():
         fields = line.split()
-        if not fields or fields[0] not in ('some', 'full'):
+        if not fields or fields[0] not in counters:
             continue
         key = fields[0]
         values = [field.removeprefix('total=') for field in fields[1:] if field.startswith('total=')]
@@ -418,8 +422,8 @@ def memory_pressure_totals(row):
                 not values[0].isdigit() or len(values[0]) > 20):
             return None
         totals[key] = int(values[0])
-    if totals.keys() == {'some', 'full'}:
-        return totals['some'], totals['full']
+    if len(totals) == len(counters):
+        return tuple(totals[key] for key in counters)
     return None
 
 
@@ -440,8 +444,8 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     first_faults = last_faults = None
     have_faults = True
     first_swap_io = last_swap_io = None
-    first_memory_psi = last_memory_psi = None
-    have_memory_psi = True
+    first_psi, last_psi = {}, {}
+    unavailable_psi = set()
     swap_keys = ('pswpin_pages', 'pswpout_pages')
     swap_io_samples = 0
     drm_identity = None
@@ -517,17 +521,19 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                         first_swap_io = (t, pages)
                     last_swap_io = (t, pages)
                     swap_io_samples += 1
-                if have_memory_psi:
-                    psi = memory_pressure_totals(row)
-                    if psi is None or (last_memory_psi and
-                                       any(v < prev for v, prev in zip(psi, last_memory_psi[1]))):
-                        # Optional host context should not invalidate the core
-                        # benchmark when PSI is absent or discontinuous.
-                        have_memory_psi = False
-                    else:
-                        if first_memory_psi is None:
-                            first_memory_psi = (t, psi)
-                        last_memory_psi = (t, psi)
+                for resource, counters in HOST_PSI.items():
+                    if resource in unavailable_psi:
+                        continue
+                    psi = pressure_totals(row, resource, counters)
+                    previous_psi = last_psi.get(resource)
+                    if psi is None or (previous_psi and any(v < prev for v, prev in zip(psi, previous_psi[1]))):
+                        # Optional host context must not invalidate the core
+                        # benchmark or unrelated counters.
+                        unavailable_psi.add(resource)
+                        continue
+                    if previous_psi is None:
+                        first_psi[resource] = (t, psi)
+                    last_psi[resource] = (t, psi)
                 if cpu:
                     if 'engine_cpu' not in row:
                         raise ValueError('no engine CPU samples; recapture with the current sampler')
@@ -602,13 +608,15 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
         end_t, (last_in, last_out) = last_swap_io
         result['host_swap_io'] = dict(in_pages=last_in - first_in, out_pages=last_out - first_out,
                                       sampled_s=end_t - start_t)
-    result['host_memory_pressure'] = None  # not the same as observing zero stalls
-    if have_memory_psi:
-        start_t, (first_some, first_full) = first_memory_psi
-        end_t, (last_some, last_full) = last_memory_psi
-        result['host_memory_pressure'] = dict(some_ms=(last_some - first_some) / 1000,
-                                              full_ms=(last_full - first_full) / 1000,
-                                              sampled_s=end_t - start_t)
+    for resource, counters in HOST_PSI.items():
+        field = f'host_{resource}_pressure'
+        result[field] = None  # not the same as observing zero stalls
+        if resource not in unavailable_psi:
+            start_t, first = first_psi[resource]
+            end_t, last = last_psi[resource]
+            result[field] = {f'{key}_ms': (final - initial) / 1000
+                             for key, initial, final in zip(counters, first, last)}
+            result[field]['sampled_s'] = end_t - start_t
     if sleeps and missing_sleep:
         raise ValueError(f'{path}: incomplete sampler sleep metadata inside the capture window')
     result['sampling_cadence'] = dict(requested_sleep_s=next(iter(sleeps), None),
@@ -727,8 +735,12 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
                   candidate_host_swap_io=[r['host_swap_io'] for r in b],
                   baseline_host_memory_pressure=[r['host_memory_pressure'] for r in a],
                   candidate_host_memory_pressure=[r['host_memory_pressure'] for r in b],
+                  baseline_host_cpu_pressure=[r['host_cpu_pressure'] for r in a],
+                  candidate_host_cpu_pressure=[r['host_cpu_pressure'] for r in b],
+                  baseline_host_io_pressure=[r['host_io_pressure'] for r in a],
+                  candidate_host_io_pressure=[r['host_io_pressure'] for r in b],
                   note='Match capture start, interval, game phase and host load; CPU excludes child processes. '
-                       'Host swap I/O and memory pressure are context, not attributable to the game.')
+                       'Host pressure and swap I/O are context, not attributable to the game.')
     if cpu:
         result['baseline_cpu_sampled_s'] = [r['engine_cpu_sampled_s'] for r in a]
         result['candidate_cpu_sampled_s'] = [r['engine_cpu_sampled_s'] for r in b]
@@ -800,6 +812,8 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                                 sampler=run['resources']['sampler'],
                                 host_swap_io=run['resources']['host_swap_io'],
                                 host_memory_pressure=run['resources']['host_memory_pressure'],
+                                host_cpu_pressure=run['resources']['host_cpu_pressure'],
+                                host_io_pressure=run['resources']['host_io_pressure'],
                                 drm_engine=run['resources'].get('drm_engine'),
                                 engine_cpu_sampled_s=run['resources']['engine_cpu_sampled_s'],
                                 engine_cpu_modes=run['resources']['engine_cpu_modes'],
@@ -813,7 +827,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                      'Verify matching race markers, settings and fidelity. CPU excludes children. '
                      'Resource peaks are sampled; do not add DRM memory to PSS. '
                      'DRM engine busy is per client and selected engine, not whole-device load. '
-                     'Host swap I/O and memory pressure are context, not attributable to the game.')
+                     'Host pressure and swap I/O are context, not attributable to the game.')
 
 
 def timeline_args(command, *, common_range_required=True):
