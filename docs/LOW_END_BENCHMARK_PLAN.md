@@ -140,6 +140,16 @@ For each run, the resource and matched-timeline comparisons also report `host_sw
 
 Add `--cpu` to compare average CPU demand for the engine process, excluding child processes. One core means one CPU-second per wall-clock second; the value can exceed one. The calculation uses the change in cumulative user plus kernel CPU time between the first and last sample inside the window, and reports that measured duration. Use fresh captures: older files lack CPU data. Lower CPU demand alone does not show improved performance if the run also did less work or presented fewer frames. The per-run CPU breakdown reports `user_avg_cores` and `system_avg_cores` from the same samples, without additional kernel reads. They are diagnostic values, not independent scores: kernel-mode time is CPU time charged to the measured process, not I/O wait, total driver work, or system-wide kernel CPU. Legacy captures and missing, inconsistent or reset split counters report `null` for the breakdown without changing the aggregate. [Linux process CPU accounting](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html).
 
+The Linux timeline also reports `engine_cpu_per_present` for each run. It
+divides the sampled engine process CPU time by the number of native present
+returns after the first usable resource sample and through the last one.
+It shows the count and share of the selected window covered by the CPU
+samples. No returns means the ratio is null, not zero. This is aggregate
+CPU demand per completed present, not CPU latency for an individual frame,
+GPU time or a scanout measurement. Compare similar coverage and identical
+workloads; short windows have proportionally larger boundary and CPU tick
+rounding effects. No additional sampler reads are needed.
+
 The same process samples report `engine_page_faults` for each run: counts of
 minor faults (no I/O required) and major faults (I/O required) between the first
 and last usable sample, with the sampled duration. They exclude child

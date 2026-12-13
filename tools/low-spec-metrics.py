@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Linux process-tree memory samples and separate frame-time statistics."""
 import argparse
+from bisect import bisect_right
 import csv
 import json
 import math
@@ -239,7 +240,7 @@ def present_counter(row, key, path):
     return int(raw)
 
 
-def present_stats(path, first, last, *, clock=False, inside_markers=False):
+def present_stats(path, first, last, *, clock=False, inside_markers=False, clock_stamps=None):
     """Analyse an explicitly selected contiguous renderer frame range.
 
     These are native queue-present return intervals, not scanout timestamps.
@@ -295,7 +296,7 @@ def present_stats(path, first, last, *, clock=False, inside_markers=False):
                         if value < previous:
                             raise ValueError(f'{path}: {key} reset during the selected range')
                         counters[key] = (start, value)
-            if clock:
+            if clock or clock_stamps is not None:
                 stamp = int(row.get('monotonic_ns') or '0')
                 frame_pid = int(row.get('pid') or '0')
                 if stamp <= 0 or frame_pid <= 0:
@@ -305,6 +306,8 @@ def present_stats(path, first, last, *, clock=False, inside_markers=False):
                 elif stamp <= monotonic_last or pid != frame_pid:
                     raise ValueError('present timestamp reset or process changed')
                 monotonic_last = stamp
+                if clock_stamps is not None:
+                    clock_stamps.append(stamp)
             used = int(row['ring_used_bytes'])
             cap = int(row['ring_capacity_bytes'])
             overflow = int(row['ring_overflows'])
@@ -495,6 +498,7 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     previous, covered_until = None, start
     cpu_identity = None
     first_cpu = last_cpu = None
+    first_cpu_stamp = last_cpu_stamp = None
     first_cpu_modes = last_cpu_modes = None
     have_cpu_modes = True
     first_faults = last_faults = None
@@ -614,9 +618,13 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                         raise ValueError('invalid engine CPU counters')
                     if cpu_identity is None:
                         cpu_identity, first_cpu = process, (t, ticks)
+                        if frame_clock is not None:
+                            first_cpu_stamp = stamp
                     elif cpu_identity != process or ticks < last_cpu[1]:
                         raise ValueError('engine CPU counters reset or process changed')
                     last_cpu = (t, ticks)
+                    if frame_clock is not None:
+                        last_cpu_stamp = stamp
                     if have_cpu_modes:
                         modes = (stat.get('user_ticks'), stat.get('system_ticks'))
                         if (any(type(n) is not int or n < 0 for n in modes)
@@ -704,7 +712,11 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
         result['sampler'] = None  # legacy/partial capture, not zero overhead
     if cpu:
         span = last_cpu[0] - first_cpu[0]
-        result['engine_cpu_avg_cores'] = (last_cpu[1] - first_cpu[1]) / cpu_identity[2] / span
+        cpu_seconds = (last_cpu[1] - first_cpu[1]) / cpu_identity[2]
+        result['engine_cpu_avg_cores'] = cpu_seconds / span
+        if frame_clock is not None:
+            result['engine_cpu_sampled_range_ns'] = [first_cpu_stamp, last_cpu_stamp]
+            result['engine_cpu_sampled_ms'] = cpu_seconds * 1000
         result['engine_cpu_sampled_s'] = span
         result['engine_start_ticks'] = cpu_identity[1]
         result['engine_cpu_modes'] = None
@@ -732,7 +744,8 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
 
 def timeline(present, resources, first, last, max_gap, *, drm=None, drm_engine=None, max_sampler_p95_ms=None):
     """Pair queue pacing and resources from one Linux process and capture."""
-    frames = present_stats(present, first, last, clock=True, inside_markers=True)
+    stamps = []
+    frames = present_stats(present, first, last, clock=True, inside_markers=True, clock_stamps=stamps)
     begin, end = frames['first_monotonic_ns'], frames['last_monotonic_ns']
     span = (end - begin) / 1_000_000_000
     if span <= 0:
@@ -741,6 +754,14 @@ def timeline(present, resources, first, last, max_gap, *, drm=None, drm_engine=N
     # samples as per-frame or infer values between observations.
     usage = resource_stats(resources, 0, span, max_gap, cpu=True, frame_clock=(frames['pid'], begin),
                            drm=drm, drm_engine=drm_engine)
+    cpu_begin, cpu_end = usage['engine_cpu_sampled_range_ns']
+    # Count completions, not estimated FPS times the sample span. An exact
+    # start boundary is excluded; a completion at the end boundary counts.
+    completions = bisect_right(stamps, cpu_end) - bisect_right(stamps, cpu_begin)
+    usage['engine_cpu_per_present'] = dict(
+        completed_intervals=completions, sampled_cpu_ms=usage['engine_cpu_sampled_ms'],
+        sampled_window_share=usage['engine_cpu_sampled_s'] / span,
+        cpu_ms_per_completion=usage['engine_cpu_sampled_ms'] / completions if completions else None)
     if max_sampler_p95_ms is not None:
         if not math.isfinite(max_sampler_p95_ms) or max_sampler_p95_ms <= 0:
             raise ValueError('maximum sampler p95 must be positive and finite')
@@ -893,6 +914,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                                 drm_engine=run['resources'].get('drm_engine'),
                                 engine_cpu_sampled_s=run['resources']['engine_cpu_sampled_s'],
                                 engine_cpu_modes=run['resources']['engine_cpu_modes'],
+                                engine_cpu_per_present=run['resources']['engine_cpu_per_present'],
                                 engine_page_faults=run['resources']['engine_page_faults'])
                            for run in runs]
     return dict(max_gap_s=max_gap, max_sampler_p95_ms=max_sampler_p95_ms, pacing=pacing,

@@ -591,6 +591,12 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(report['resources']['drm_peak_bytes']['delta_bytes'], -(32 << 20))
             self.assertEqual(report['runs']['baseline'][0]['resource_samples'], 8)
             self.assertEqual(report['runs']['candidate'][0]['resource_samples'], 6)
+            left = report['runs']['baseline'][0]['engine_cpu_per_present']
+            right = report['runs']['candidate'][0]['engine_cpu_per_present']
+            self.assertAlmostEqual(left['cpu_ms_per_completion'], 40)
+            self.assertEqual(right['completed_intervals'], 157)  # (300, 2800] ms at 16 ms cadence
+            self.assertAlmostEqual(right['cpu_ms_per_completion'], 2500 / 157)
+            self.assertNotIn('engine_cpu_per_present', report['resources'])
             for label, expected_user in (('baseline', 1.8), ('candidate', .8)):
                 modes = report['runs'][label][0]['engine_cpu_modes']
                 self.assertAlmostEqual(modes['user_avg_cores'], expected_user)
@@ -818,6 +824,12 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(report['resources']['samples'], 3)
             self.assertEqual(report['resources']['peak_pss_kib'], 3003)
             self.assertEqual(report['resources']['engine_cpu_avg_cores'], 1)
+            interval = report['resources']['engine_cpu_per_present']
+            # Both bounds are exactly on a present, but only the end counts.
+            self.assertEqual(interval['completed_intervals'], 100)
+            self.assertEqual(interval['sampled_cpu_ms'], 2000)
+            self.assertEqual(interval['cpu_ms_per_completion'], 20)
+            self.assertAlmostEqual(interval['sampled_window_share'], 2 / 3)
             self.assertEqual(report['present']['p99_ms'], 20)
             drm = ('i915', None, 'drm-resident-memory')
             report = metrics.timeline(present, resources, 20, 170, 1.2, drm=drm)
@@ -936,6 +948,29 @@ class MetricsTests(unittest.TestCase):
         file.write_text('frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows\n'
                         + ''.join(','.join(map(str, row)) + '\n' for row in rows))
         return file
+
+    def test_cpu_per_present_without_completions_and_with_boundary_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            present = root / 'present.csv'
+            begin = 5_000_000_000
+            end = begin + 1_000_000_000
+            present.write_text(
+                'frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows,monotonic_ns,pid\n'
+                f'10,20,0,1024,0,{begin},76\n11,1000,0,1024,0,{end},76\n')
+            resources = self.resource_file(root / 'resources.jsonl', 3000)
+            rows = [json.loads(line) for line in resources.read_text().splitlines()][:4]
+            for i, (row, offset) in enumerate(zip(rows, (0, 200_000_000, 400_000_000, 995_000_000))):
+                row['monotonic_ns'] = begin + offset
+                row['sample_ms'] = 10
+                row['engine_cpu'] = dict(pid=76, start_ticks=10, ticks=20*i, ticks_per_second=100)
+            resources.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            usage = metrics.timeline(present, resources, 10, 11, .65)['resources']
+            self.assertEqual(usage['boundary_samples_skipped'], 1)
+            self.assertEqual(usage['engine_cpu_sampled_range_ns'], [begin, begin + 400_000_000])
+            self.assertEqual(usage['engine_cpu_per_present'], dict(
+                completed_intervals=0, sampled_cpu_ms=400, sampled_window_share=.4,
+                cpu_ms_per_completion=None))
 
     def test_present_range(self):
         with tempfile.TemporaryDirectory() as tmp:
