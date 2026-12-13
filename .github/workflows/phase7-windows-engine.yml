@@ -1,10 +1,36 @@
 name: Windows low-spec engine (manual validation)
 on:
   workflow_dispatch:
+    inputs:
+      host_only:
+        description: "Only run Windows memory and process-counter checks"
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
+  host:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Check Windows memory mapping and process counters
+        shell: pwsh
+        run: |
+          python -W error packaging/windows/probe-backing-memory.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -W error -m unittest discover -s tests -p 'test_windows_low_spec_metrics.py' -v
+          exit $LASTEXITCODE
   engine:
+    needs: host
+    if: ${{ ! inputs.host_only }}
     runs-on: windows-latest
     timeout-minutes: 120
     steps:

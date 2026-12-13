@@ -20,3 +20,14 @@ Vulkan, startup or gameplay. Use it before the engine build/boot checks in
 See Microsoft's [placeholder mapping](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-mapviewoffile3)
 and [unmapping](https://learn.microsoft.com/windows/win32/api/memoryapi/nf-memoryapi-unmapviewoffile2)
 documentation for the underlying behavior.
+
+## Run the lightweight check in Actions
+
+Select the candidate branch in the existing manual **Windows low-spec
+engine** workflow. Set `host_only` to run the probe and live process-counter
+test without installing the Vulkan SDK or compiling. With that option
+unchecked, the engine build starts only after the host checks pass. No run
+is triggered by pushing this change.
+
+Hosted checks exercise the Windows runner image only. They cannot tell
+whether a particular Windows 10/11 build, GPU or low-end PC is compatible.
