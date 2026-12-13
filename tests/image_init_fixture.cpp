@@ -14,9 +14,9 @@ constexpr u32 VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER=1,VK_ACCESS_MEMORY_WRITE_BI
  VK_QUEUE_FAMILY_IGNORED=~0u,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT=8;
 struct VkImageSubresourceRange {u32 aspectMask,baseMipLevel,levelCount,baseArrayLayer,layerCount;bool operator==(const VkImageSubresourceRange&)const=default;};
 struct VkImageMemoryBarrier {
- u32 sType;const void* pNext=nullptr;u32 srcAccessMask=0,dstAccessMask=0;
- VkImageLayout oldLayout=0,newLayout=0;u32 srcQueueFamilyIndex=0,dstQueueFamilyIndex=0;
- VkImage image=0;VkImageSubresourceRange subresourceRange{};
+ u32 sType;const void* pNext;u32 srcAccessMask,dstAccessMask;
+ VkImageLayout oldLayout,newLayout;u32 srcQueueFamilyIndex,dstQueueFamilyIndex;
+ VkImage image;VkImageSubresourceRange subresourceRange;
 };
 struct Image {VkImage image;VkImageSubresourceRange range;size_t pending_init_slot=0;};
 struct Harness {
@@ -30,13 +30,17 @@ struct Harness {
   unsigned calls=0;
   void vkCmdPipelineBarrier(unsigned,u32 src,u32 dst,u32 flags,u32 mem,const void*,u32 buf,const void*,u32 n,const VkImageMemoryBarrier* b){
    assert(src==VK_PIPELINE_STAGE_ALL_COMMANDS_BIT&&dst==src&&flags==0&&mem==0&&buf==0&&n>0&&n<=16);
-   for(u32 i=0;i<n;++i){for(u32 j=0;j<i;++j)assert(b[i].image!=b[j].image);barriers.push_back(b[i]);}++calls;
+   for(u32 i=0;i<n;++i){
+    assert(b[i].sType==VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER&&b[i].pNext==nullptr);
+    for(u32 j=0;j<i;++j)assert(b[i].image!=b[j].image);
+    barriers.push_back(b[i]);
+   }++calls;
   }
  } vk;
  VkImageSubresourceRange Range(const Image& i){return i.range;}
  void EndRendering(){assert(rendering);rendering=false;++closes;if(end_prepare)Prepare(end_prepare);}
  void Barrier(VkImage img,VkImageSubresourceRange range,VkImageLayout from,VkImageLayout to){
-  assert(!rendering);VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  assert(!rendering);VkImageMemoryBarrier b{};b.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
   b.srcAccessMask=VK_ACCESS_MEMORY_WRITE_BIT;b.dstAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;
   b.oldLayout=from;b.newLayout=to;b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;b.image=img;b.subresourceRange=range;
   vk.vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,0,nullptr,1,&b);

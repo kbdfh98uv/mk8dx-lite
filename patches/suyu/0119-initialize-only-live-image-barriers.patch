@@ -1,0 +1,43 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3439,7 +3439,8 @@
+                 img->pending_init_slot = 0;
+             }
+         } else {
+-            std::array<VkImageMemoryBarrier, 16> batch{};
++            // Only the initialized prefix is inspected or sent to Vulkan.
++            std::array<VkImageMemoryBarrier, 16> batch;
+             u32 count = 0;
+             const auto flush = [&] {
+                 if (!count) return;
+@@ -3454,17 +3455,19 @@
+                 for (u32 i = 0; i < count; ++i) {
+                     if (batch[i].image == img->image) { flush(); break; }
+                 }
+-                VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+-                b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+-                b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+-                b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+-                b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+-                b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+-                b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+-                b.image = img->image;
+-                b.subresourceRange = Range(*img);
++                batch[count++] = VkImageMemoryBarrier{
++                    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++                    .pNext = nullptr,
++                    .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
++                    .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
++                    .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++                    .newLayout = VK_IMAGE_LAYOUT_GENERAL,
++                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++                    .image = img->image,
++                    .subresourceRange = Range(*img),
++                };
+                 img->pending_init_slot = 0;
+-                batch[count++] = b;
+                 if (count == batch.size()) flush();
+             }
+             flush();

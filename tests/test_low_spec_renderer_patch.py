@@ -210,6 +210,7 @@ def main():
         apply('native-allocated-descriptor-cache-key.patch', (patches / '0116-batch-allocated-descriptor-cache-key-writes.patch').read_text())
         apply('native-borrow-snapshot-jobs.patch', (patches / '0117-borrow-already-partitioned-snapshot-jobs.patch').read_text())
         apply('native-prefetch-key-membership.patch', (patches / '0118-use-inline-and-dense-texture-prefetch-membership.patch').read_text())
+        apply('native-init-live-image-barriers.patch', (patches / '0119-initialize-only-live-image-barriers.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         uint_begin = uint_source.index('    static u32 UintOutputMask(')
         uint_end = uint_source.index('    ProgramEntry* GetProgram(', uint_begin)
