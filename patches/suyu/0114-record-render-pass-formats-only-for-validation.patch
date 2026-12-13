@@ -1,0 +1,62 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4910,6 +4910,11 @@
+                          {*off, {w, h}}});
+     }
+
++    static bool DrawCheckEnabled() {
++        static const bool enabled = std::getenv("KARTRECOMP_DRAW_CHECK") != nullptr;
++        return enabled;
++    }
++
+     bool BeginRendering(DrawState& st) {
+         if (rendering) {
+             return true;
+@@ -4921,10 +4926,8 @@
+         std::array<VkRenderingAttachmentInfo, 8> color_infos;
+         u32 width = UINT32_MAX, height = UINT32_MAX;
+         u32 count = 0;
+-        pass_view_formats.clear();
+         for (size_t i = 0; i < st.colors.size() && i < 8; ++i) {
+             VkRenderingAttachmentInfo& a = color_infos[i];
+-            pass_view_formats.push_back(st.colors[i] ? st.color_formats[i] : VK_FORMAT_UNDEFINED);
+             a = VkRenderingAttachmentInfo{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+             Image* img = st.colors[i];
+             if (img) {
+@@ -4953,6 +4956,15 @@
+         }
+         if (width == UINT32_MAX) {
+             return false; // nothing to render into
++        }
++        // Only the optional draw validator reads this list. Do not allocate
++        // or record it on the normal rendering path.
++        if (DrawCheckEnabled()) {
++            pass_view_formats.resize(count);
++            for (u32 i = 0; i < count; ++i) {
++                pass_view_formats[i] = st.colors[i] && i < st.color_formats.size()
++                                           ? st.color_formats[i] : VK_FORMAT_UNDEFINED;
++            }
+         }
+         VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+         ri.renderArea = {{0, 0}, {width, height}};
+@@ -5345,7 +5357,8 @@
+         if (sc.offset.x < 0 || sc.offset.y < 0 || sc.extent.width > 1u << 20 || sc.extent.height > 1u << 20)
+             DrawCheckLog(fmt::format("scissor {}x{}, {}", sc.extent.width, sc.extent.height, id()));
+         for (size_t i = 0; i < st.colors.size() && i < 8; ++i) {
+-            const VkFormat want = st.colors[i] ? st.color_formats[i] : VK_FORMAT_UNDEFINED;
++            const VkFormat want = st.colors[i] && i < st.color_formats.size()
++                                      ? st.color_formats[i] : VK_FORMAT_UNDEFINED;
+             const VkFormat have = i < pass_view_formats.size() ? pass_view_formats[i] : VK_FORMAT_UNDEFINED;
+             if (want != have) DrawCheckLog(fmt::format("colour target {}: pipeline format {}, view format {}, {}", i, static_cast<int>(want), static_cast<int>(have), id()));
+         }
+@@ -6110,8 +6123,7 @@
+             if (draw_dynamic.Bias(draw_bias)) vk.vkCmdSetDepthBias(cmd, draw_bias[0], draw_bias[1], draw_bias[2]);
+         }
+         if (draw_dynamic.Blend(st.blend_color)) vk.vkCmdSetBlendConstants(cmd, st.blend_color);
+-        static const bool draw_check = std::getenv("KARTRECOMP_DRAW_CHECK") != nullptr;
+-        if (draw_check) CheckDraw(st, *prog, layout, writes, vp, sc, static_cast<u32>(vb_buffers.size()));
++        if (DrawCheckEnabled()) CheckDraw(st, *prog, layout, writes, vp, sc, static_cast<u32>(vb_buffers.size()));
+         if (KartRe::Enabled() && !st.colors.empty() && st.colors[0] && chain_logs < 60) {
+             const u32 lw = std::max(1u, st.colors[0]->guest_width >> (st.color_levels.empty() ? 0 : st.color_levels[0]));
+             const u32 lh = std::max(1u, st.colors[0]->guest_height >> (st.color_levels.empty() ? 0 : st.color_levels[0]));

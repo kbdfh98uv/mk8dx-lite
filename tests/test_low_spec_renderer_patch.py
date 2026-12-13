@@ -205,6 +205,7 @@ def main():
         subprocess.run([str(memory_exe)], check=True)
         apply('native-layer-copy-offsets.patch', (patches / '0112-initialize-layer-copy-offsets.patch').read_text())
         apply('native-uint-output-mask.patch', (patches / '0113-cache-integer-output-mask-on-bind.patch').read_text())
+        apply('native-render-pass-formats.patch', (patches / '0114-record-render-pass-formats-only-for-validation.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         uint_begin = uint_source.index('    static u32 UintOutputMask(')
         uint_end = uint_source.index('    ProgramEntry* GetProgram(', uint_begin)
