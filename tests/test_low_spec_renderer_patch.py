@@ -220,6 +220,8 @@ def main():
         apply('native-program-lookup-key.patch', (patches / '0124-skip-ordinary-program-key-copies.patch').read_text())
         apply('native-pipeline-attachment-arena.patch',
               (patches / '0125-store-queued-pipeline-attachments-in-arenas.patch').read_text())
+        apply('native-zero-texture-sampling.patch',
+              (patches / '0126-skip-redundant-zero-texture-hashing.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         assert 'texture_prefetch_deferred_bursts,texture_deferred_skipped_draws' in uint_source
         assert 'textures_deferred_frames, skip_deferred);' in uint_source
@@ -642,6 +644,14 @@ int main(){
         assert source.count('std::getenv("KARTRECOMP_NATIVE_TEX_BATCH_MIB")') == 1
         assert 'monotonic_ns,pid,texture_batch_mib,texture_batch_splits,texture_batch_oversized' in source
         assert 'monotonic_ns, pid, TextureBatchMiB(),' in source
+        sample_begin = uint_source.index('    u64 SampleGuest(')
+        sample_end = uint_source.index('    bool TakePredecoded(', sample_begin)
+        (root / 'native_texture_sample.inc').write_text(uint_source[sample_begin:sample_end])
+        sample_exe = root / 'native_texture_sample'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root), str(ROOT / 'tests/native_texture_sample_fixture.cpp'),
+                        '-o', str(sample_exe)], check=True)
+        subprocess.run([str(sample_exe)], check=True)
         start_prefetch = uint_source.index('    static u32 TextureBatchMiB(')
         end_prefetch = uint_source.index('    /// Recorder:', start_prefetch)
         prefetch_test = root / 'prefetch_batch.cpp'

@@ -1,0 +1,30 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -7133,12 +7133,23 @@
+         u64 h = guest_size * 0x9E3779B97F4A7C15ULL;
+         bool any = false;
+         constexpr u32 kChunks = 16, kBytes = 128;
++        static constexpr std::array<u8, kBytes> zeros{};
++        const u32 bytes = std::min(kBytes, guest_size);
+         u8 buf[kBytes];
+         for (u32 k = 0; k < kChunks; ++k) {
+             const u64 off = guest_size > kBytes ? (static_cast<u64>(guest_size - kBytes) * k) / (kChunks - 1) : 0;
+-            if (!Core::NvnHost::ReadGpuMemory(tic.Address() + off, buf, std::min<u32>(kBytes, guest_size))) return 0;
+-            h = HashBytes(buf, std::min<u32>(kBytes, guest_size)) ^ (h * 31);
+-            for (u32 b = 0; b < std::min<u32>(kBytes, guest_size) && !any; ++b) any = buf[b] != 0;
++            if (!Core::NvnHost::ReadGpuMemory(tic.Address() + off, buf, bytes)) return 0;
++            if (!any) {
++                if (buf[0] == 0 && std::memcmp(buf, zeros.data(), bytes) == 0) continue;
++                any = true;
++                // With only zero samples the result is the existing 0 sentinel.
++                // Otherwise fold the skipped prefix using the exact same hash and order.
++                if (k != 0) {
++                    const u64 zero_hash = HashBytes(zeros.data(), bytes);
++                    for (u32 skipped = 0; skipped < k; ++skipped) h = zero_hash ^ (h * 31);
++                }
++            }
++            h = HashBytes(buf, bytes) ^ (h * 31);
+         }
+         return any ? (h | 1) : 0; // 0 = nothing there yet
+     }
