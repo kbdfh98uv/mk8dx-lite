@@ -203,6 +203,7 @@ def main():
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(memory_test), '-o', str(memory_exe)], check=True)
         subprocess.run([str(memory_exe)], check=True)
+        apply('native-layer-copy-offsets.patch', (patches / '0112-initialize-layer-copy-offsets.patch').read_text())
         swizzle_begin = source.index("                    // The texture's own channel swizzle")
         swizzle_end = source.index('                    const VkImageView view = SampleViewFor(', swizzle_begin)
         swizzle = source[swizzle_begin:swizzle_end]

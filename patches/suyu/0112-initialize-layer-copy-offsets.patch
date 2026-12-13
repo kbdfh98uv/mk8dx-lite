@@ -1,0 +1,20 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3153,8 +3153,12 @@
+         }
+         for (u32 level = 0; level < copy_count; ++level) {
+-            auto& copy = copies[level];
+-            copy.srcSubresource = {aspect, level, 0, old.layers};
+-            copy.dstSubresource = copy.srcSubresource;
+-            copy.extent = {std::max(1u, img->width >> level), std::max(1u, img->height >> level), 1};
++            const VkImageSubresourceLayers subresource{aspect, level, 0, old.layers};
++            copies[level] = {
++                .srcSubresource = subresource,
++                .srcOffset = {},
++                .dstSubresource = subresource,
++                .dstOffset = {},
++                .extent = {std::max(1u, img->width >> level), std::max(1u, img->height >> level), 1},
++            };
+         }
+         MemoryBarrier();

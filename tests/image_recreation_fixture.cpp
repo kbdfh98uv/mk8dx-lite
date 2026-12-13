@@ -27,9 +27,16 @@ constexpr u32 VK_IMAGE_ASPECT_COLOR_BIT = 1, VK_IMAGE_ASPECT_DEPTH_BIT = 2;
 #define LOG_ERROR(...) ((void)0)
 #define LOG_INFO(...) ((void)0)
 struct VkImageSubresourceRange { u32 aspectMask, mip, levels, layer, layers; };
-struct Subresource { u32 aspect, mip, layer, layers; };
+struct VkImageSubresourceLayers { u32 aspect, mip, layer, layers; };
 struct Extent { u32 w, h, d; };
-struct VkImageCopy { Subresource srcSubresource, dstSubresource; Extent extent; };
+struct Offset { std::int32_t x, y, z; };
+struct VkImageCopy {
+    VkImageSubresourceLayers srcSubresource;
+    Offset srcOffset;
+    VkImageSubresourceLayers dstSubresource;
+    Offset dstOffset;
+    Extent extent;
+};
 /* EXACT_RECREATION_TYPES */
 struct Driver {
     u64 source = 0, destination = 0;
@@ -142,6 +149,8 @@ int main() {
                             const auto& c = b.vk.copies[n];
                             assert(c.srcSubresource.mip == n && c.dstSubresource.mip == n);
                             assert(c.srcSubresource.layers == 2 && c.dstSubresource.layers == 2);
+                            assert(c.srcOffset.x == 0 && c.srcOffset.y == 0 && c.srcOffset.z == 0);
+                            assert(c.dstOffset.x == 0 && c.dstOffset.y == 0 && c.dstOffset.z == 0);
                             assert(c.srcSubresource.aspect == (alias ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT));
                             assert(c.extent.w == std::max(1u, 64u >> n) && c.extent.h == std::max(1u, 64u >> n) && c.extent.d == 1);
                         }
