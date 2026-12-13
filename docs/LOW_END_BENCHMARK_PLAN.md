@@ -152,6 +152,15 @@ than treating them as an optimization score.
 
 For A/B comparison, run `tools/low-spec-metrics.py compare --baseline BASE1.json BASE2.json BASE3.json BASE4.json BASE5.json --candidate FORK1.json FORK2.json FORK3.json FORK4.json FORK5.json` on the individual `present` summaries. When supplied by every run, p95/p99 durations are compared in milliseconds (lower is better). Regenerate older summaries before mixing them with newer ones. Non-overlap is a screening signal, not proof of significance or whole-project hardware certification.
 
+Inspect `frame_budget_streaks` alongside the percentiles. It reports how many
+native present intervals strictly exceeded the 60 FPS budget (16.67 ms), the
+30 FPS budget (33.33 ms), or 100 ms, and how many consecutive intervals
+were over each threshold in the longest streak. The A/B report includes the
+share of intervals per run because matched windows can have different frame
+counts. This distinguishes isolated spikes from sustained uneven pacing; it
+does not count dropped display frames, attribute the delay to a resource, or
+rank builds. Legacy summaries report unknown streaks rather than zero.
+
 The resource and timeline reports include system-wide
 [Linux PSI](https://docs.kernel.org/accounting/psi.html) for memory
 (`host_memory_pressure`), CPU scheduling (`host_cpu_pressure`), and I/O

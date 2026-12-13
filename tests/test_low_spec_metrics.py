@@ -541,6 +541,8 @@ class MetricsTests(unittest.TestCase):
             report = json.loads(subprocess.check_output(cmd, text=True))
             self.assertEqual(report['frame_range'], [10, 210])
             self.assertEqual(report['pacing']['metrics']['p99_ms']['candidate_median'], 16)
+            self.assertEqual(report['pacing']['frame_budget_streaks']['candidate'][0]['60fps'],
+                             dict(over_budget=0, longest_streak=0, over_budget_pct=0))
             self.assertEqual(report['pacing']['metrics']['mean_fps']['delta_percent'], 25)
             self.assertFalse(report['pacing']['m3_certified'])
             self.assertEqual(report['resources']['peak_pss_kib']['delta_kib'], -1000)
@@ -583,6 +585,10 @@ class MetricsTests(unittest.TestCase):
             paired = metrics.timeline(present, resources, 10, 210, .75)['present']
             self.assertEqual((paired['selected_frame_count'], paired['frames']), (201, 200))
             self.assertEqual((paired['worst_ms'], paired['over_200ms']), (250, 1))
+            self.assertEqual(standalone['frame_budget_streaks']['30fps'],
+                             dict(over_budget=3, longest_streak=2))
+            self.assertEqual(paired['frame_budget_streaks']['30fps'],
+                             dict(over_budget=2, longest_streak=1))
             self.assertEqual(paired['interval_scope'], 'between_selected_markers')
             with self.assertRaisesRegex(ValueError, 'at least two frames'):
                 metrics.timeline(present, resources, 10, 10, .75)
@@ -955,6 +961,40 @@ class MetricsTests(unittest.TestCase):
             result = metrics.gpu_sample(1, root)
             self.assertEqual(result['clients'], [])
             self.assertEqual(result['unreadable'], 1)
+
+    def test_frame_budget_streaks_preserve_order_and_strict_threshold(self):
+        a = [101, 101, 100, 16, 50, 50, 1000 / 30, 1000 / 60]
+        b = [101, 16, 101, 50, 100, 1000 / 30, 50, 1000 / 60]
+        first, second = map(metrics.frame_stats, (a, b))
+        self.assertEqual((first['p95_ms'], first['p99_ms']), (second['p95_ms'], second['p99_ms']))
+        self.assertEqual(first['frame_budget_streaks']['100ms'], dict(over_budget=2, longest_streak=2))
+        self.assertEqual(second['frame_budget_streaks']['100ms'], dict(over_budget=2, longest_streak=1))
+        self.assertEqual(first['frame_budget_streaks']['30fps'], dict(over_budget=5, longest_streak=3))
+        self.assertEqual(first['frame_budget_streaks']['60fps'], dict(over_budget=6, longest_streak=3))
+        self.assertEqual(metrics.frame_stats([1000/60])['frame_budget_streaks']['60fps'],
+                         dict(over_budget=0, longest_streak=0))
+
+    def test_frame_budget_comparison_keeps_legacy_unknown_and_does_not_rank(self):
+        def run(values):
+            return dict(metrics.frame_stats(values), additional_ring_overflows=0,
+                        ring_overflows_at_first_frame=0)
+        a = run([16, 40, 40, 16, 16])
+        b = run([16, 40, 16, 40, 16, 16])
+        legacy = dict(a)
+        del legacy['frame_budget_streaks']
+        report = metrics.compare_runs([a, legacy, a], [b]*3)
+        streaks = report['frame_budget_streaks']
+        self.assertIsNone(streaks['baseline'][1])
+        self.assertEqual(streaks['baseline'][0]['30fps'],
+                         dict(over_budget=2, longest_streak=2, over_budget_pct=40))
+        self.assertAlmostEqual(streaks['candidate'][0]['30fps']['over_budget_pct'], 100/3)
+        self.assertEqual(streaks['candidate'][0]['30fps']['longest_streak'], 1)
+        self.assertNotIn('frame_budget_streaks', report['metrics'])
+        for count, longest in ((True, 1), (1, 2), (7, 2), (2, 0), (5, 1)):
+            with self.subTest(count=count, longest=longest):
+                malformed = dict(b['frame_budget_streaks'], **{'30fps': dict(over_budget=count, longest_streak=longest)})
+                with self.assertRaisesRegex(ValueError, 'frame budget streak'):
+                    metrics.compare_runs([a]*3, [b, b, dict(b, frame_budget_streaks=malformed)])
 
     def test_compare_repetitions(self):
         def run(fps):

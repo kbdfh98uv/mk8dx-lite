@@ -187,6 +187,25 @@ def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
     return count
 
 
+FRAME_BUDGETS_MS = {'60fps': 1000 / 60, '30fps': 1000 / 30, '100ms': 100.0}
+
+
+def frame_budget_streaks(values):
+    """Count slow present intervals and their longest uninterrupted streaks."""
+    result = {}
+    for label, budget in FRAME_BUDGETS_MS.items():
+        count = streak = longest = 0
+        for duration in values:  # presentation order, not the percentile sort
+            if duration > budget:
+                count += 1
+                streak += 1
+                longest = max(longest, streak)
+            else:
+                streak = 0
+        result[label] = dict(over_budget=count, longest_streak=longest)
+    return result
+
+
 def frame_stats(values):
     if not values or any(not math.isfinite(x) or x <= 0 for x in values):
         raise ValueError('frame durations must be positive finite milliseconds')
@@ -198,7 +217,8 @@ def frame_stats(values):
                 low_1pct_fps=1000 / statistics.mean(slowest),
                 p95_ms=ordered[math.ceil(n * .95)-1],
                 p99_ms=ordered[math.ceil(n * .99)-1],
-                worst_ms=ordered[-1], over_200ms=sum(x > 200 for x in values))
+                worst_ms=ordered[-1], over_200ms=sum(x > 200 for x in values),
+                frame_budget_streaks=frame_budget_streaks(values))
 
 
 def present_counter(row, key, path):
@@ -330,6 +350,18 @@ def compare_runs(baseline, candidate):
                 raise ValueError(f'invalid {key}')
         if not run['frames'] or run['over_200ms'] > run['frames']:
             raise ValueError('invalid frame counts')
+        budgets = run.get('frame_budget_streaks')
+        if budgets is not None:
+            if not isinstance(budgets, dict) or budgets.keys() != FRAME_BUDGETS_MS.keys():
+                raise ValueError('invalid frame budget labels')
+            for item in budgets.values():
+                if not isinstance(item, dict):
+                    raise ValueError('invalid frame budget streak')
+                total, longest = item.get('over_budget'), item.get('longest_streak')
+                if (type(total) is not int or type(longest) is not int or
+                        not 0 <= longest <= total <= run['frames'] or bool(total) != bool(longest) or
+                        (total and longest * (run['frames'] - total + 1) < total)):
+                    raise ValueError('invalid frame budget streak')
         if run['additional_ring_overflows'] or run['ring_overflows_at_first_frame']:
             raise ValueError('ring overflow: visual fidelity is not established')
         if has_percentiles and not run['p95_ms'] <= run['p99_ms'] <= run['worst_ms']:
@@ -348,8 +380,18 @@ def compare_runs(baseline, candidate):
         report[key] = {'baseline': a, 'candidate': b, 'baseline_median': ma,
                        'candidate_median': mb, 'delta_percent': 100 * (mb - ma) / ma,
                        'screen': 'improved' if better else 'regressed' if worse else 'overlap'}
+    def streaks(run):
+        budgets = run.get('frame_budget_streaks')
+        if budgets is None:
+            return None  # older summaries did not record the interval order
+        return {label: dict(item, over_budget_pct=100 * item['over_budget'] / run['frames'])
+                for label, item in budgets.items()}
+
     return {'metrics': report, 'baseline_stalls': [r['over_200ms'] for r in baseline],
             'candidate_stalls': [r['over_200ms'] for r in candidate],
+            'frame_budget_streaks': {'thresholds_ms': FRAME_BUDGETS_MS,
+                                     'baseline': [streaks(r) for r in baseline],
+                                     'candidate': [streaks(r) for r in candidate]},
             'm3_certified': False, 'note': 'Queue pacing only; verify matched conditions, clock and fidelity separately.'}
 
 
