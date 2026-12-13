@@ -219,14 +219,17 @@ def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
             if begin - started >= seconds:
                 break
             monotonic_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+            cpu_start_ns = time.process_time_ns()
             pids = descendants(pid, proc)
             memory = sample(pid, proc, pids=pids)
             gpu = gpu_sample(pid, proc, pids=pids)
             if (after := process_stat(pid, proc)) is None or after[0] != identity:
                 break  # Never keep a row that spans exit or PID reuse.
+            sample_cpu_ns = time.process_time_ns() - cpu_start_ns
             end = time.monotonic()
             row = dict(elapsed_s=round(begin-started, 3), sample_ms=round((end-begin)*1000, 3),
-                       monotonic_ns=monotonic_ns, sampler_sleep_s=interval, memory=memory, gpu=gpu,
+                       monotonic_ns=monotonic_ns, sample_cpu_ns=sample_cpu_ns,
+                       sampler_sleep_s=interval, memory=memory, gpu=gpu,
                        engine_cpu=dict(pid=pid, start_ticks=identity, ticks=stat[1] + stat[2],
                                        user_ticks=stat[1], system_ticks=stat[2],
                                        ticks_per_second=ticks_per_second),
@@ -559,7 +562,7 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     """Summarize complete resource samples within a matched capture window."""
     if not all(map(math.isfinite, (start, end, max_gap))) or not (0 <= start < end and max_gap > 0):
         raise ValueError('invalid capture window or maximum gap')
-    pss, swap, available, sample_ms = [], [], [], []
+    pss, swap, available, sample_ms, sample_cpu_ns = [], [], [], [], []
     components_peak = dict.fromkeys(PSS_KINDS, 0)
     composition_at_peak = None
     peak_pss_for_composition = -1
@@ -609,6 +612,11 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                 if not start <= t < end:
                     continue
                 sample_starts += 1
+                if 'sample_cpu_ns' in row:
+                    cpu_ns = row['sample_cpu_ns']
+                    if type(cpu_ns) is not int or not 0 <= cpu_ns <= (1 << 63) - 1:
+                        raise ValueError('invalid sampler CPU duration')
+                    sample_cpu_ns.append(cpu_ns)
                 if 'sample_ms' in row:
                     cost = row['sample_ms']
                     if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
@@ -782,6 +790,14 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                                  max_ms=ranked[-1])
     else:
         result['sampler'] = None  # legacy/partial capture, not zero overhead
+    result['sampler_cpu'] = None
+    if len(sample_cpu_ns) == sample_starts:
+        ranked = sorted(sample_cpu_ns)
+        result['sampler_cpu'] = dict(samples=sample_starts,
+                                     median_ms=statistics.median(ranked) / 1_000_000,
+                                     p95_ms=ranked[math.ceil(.95 * len(ranked)) - 1] / 1_000_000,
+                                     max_ms=ranked[-1] / 1_000_000,
+                                     total_ms=sum(ranked) / 1_000_000)
     if cpu:
         span = last_cpu[0] - first_cpu[0]
         cpu_seconds = (last_cpu[1] - first_cpu[1]) / cpu_identity[2]
@@ -845,7 +861,7 @@ def timeline(present, resources, first, last, max_gap, *, drm=None, drm_engine=N
     return dict(present=frames, resources=usage, resource_window_s=span,
                 note='Use logs from the same Linux run. Samples cover the interval after the first present, not individual frames. '
                      'Frame timings exclude the interval that ends at the first marker. '
-                     'Sampler duration is wall time per resource read, not CPU load or proven observer effect. '
+                     'Sampler CPU and wall time are separate read costs, not measures of observer effect. '
                      'DRM engine busy is per client and selected engine, not whole-device load. '
                      'Host memory pressure is system-wide, not attributable to the game.')
 
@@ -897,6 +913,8 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
                   candidate_samples=[r['samples'] for r in b], metrics=metrics,
                   baseline_cadence=[r['sampling_cadence'] for r in a],
                   candidate_cadence=[r['sampling_cadence'] for r in b],
+                  baseline_sampler_cpu=[r['sampler_cpu'] for r in a],
+                  candidate_sampler_cpu=[r['sampler_cpu'] for r in b],
                   baseline_pss_composition=[r['pss_composition'] for r in a],
                   candidate_pss_composition=[r['pss_composition'] for r in b],
                   baseline_host_swap_io=[r['host_swap_io'] for r in a],
@@ -979,6 +997,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                                 boundary_samples_skipped=run['resources']['boundary_samples_skipped'],
                                 sampling_cadence=run['resources']['sampling_cadence'],
                                 sampler=run['resources']['sampler'],
+                                sampler_cpu=run['resources']['sampler_cpu'],
                                 pss_composition=run['resources']['pss_composition'],
                                 host_swap_io=run['resources']['host_swap_io'],
                                 host_memory_pressure=run['resources']['host_memory_pressure'],

@@ -112,7 +112,7 @@ For Linux race captures, start one resource sampler at the same point in every r
 python3 tools/low-spec-metrics.py resources ENGINE_PID run-resources.jsonl --seconds 180 --interval 1
 ```
 
-Each row samples PSS, swap, per-DRM-client GPU counters and system pressure from one process-tree snapshot. Use `elapsed_s` for the capture timeline and `sample_ms` to check sampling cost. Treat the largest PSS sample as a sampled peak, not a high-water mark. On integrated graphics, DRM memory can overlap system RAM; don't add it to PSS. Empty DRM counters do not mean zero GPU memory. Resource rows are not individual frame measurements.
+Each row samples PSS, swap, per-DRM-client GPU counters and system pressure from one process-tree snapshot. Use `elapsed_s` for the capture timeline and `sample_ms` to check wall time spent sampling. `sample_cpu_ns` records sampler process CPU time during the read, not CPU charged to the engine. Treat the largest PSS sample as a sampled peak, not a high-water mark. On integrated graphics, DRM memory can overlap system RAM; don't add it to PSS. Empty DRM counters do not mean zero GPU memory. Resource rows are not individual frame measurements.
 
 On Linux, collect both logs with the same engine process on the same host and boot. With current builds, pair the selected frame range with the resource samples on the shared monotonic clock:
 
@@ -285,9 +285,13 @@ stays small. Each matched window reports median, p95 and maximum sampler
 read time; use the optional `--max-sampler-p95-ms` with a budget chosen
 before the A/B. With that limit, the tool rejects any repetition above
 budget or missing duration data. Old captures can still be compared without
-the gate and show unknown sampler cost. These durations are wall-clock
-read times, not sampler CPU usage or proof that it did not affect pacing.
-Run a sampler-off pacing control if the margin is small. A window needs at
+the gate and show unknown sampler cost. The separate `sampler_cpu` field
+reports median, p95, maximum and total sampler CPU milliseconds for reads
+started inside the window, including reads that straddle its finish. It does
+not include logging or sleep, and is null if any selected read lacks CPU
+timing. Wall time can include waiting; neither measurement proves how much
+sampling changed the game's pacing. Run a sampler-off control if the margin
+is small. A window needs at
 least three complete samples. A read with a known duration that ends after the
 window does not contribute to RAM, CPU or GPU figures; it still contributes to
 the sampler overhead check. The report counts these reads separately as

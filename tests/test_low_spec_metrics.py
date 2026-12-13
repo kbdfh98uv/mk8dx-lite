@@ -159,12 +159,14 @@ class MetricsTests(unittest.TestCase):
             (proc / 'vmstat').write_text('pswpin 0\npswpout 0\n')
             output = proc / 'capture.jsonl'
             with patch.object(metrics, 'descendants', wraps=metrics.descendants) as scan, \
-                 patch.object(metrics.time, 'monotonic', side_effect=[0, .1, .105, 1.1]):
+                 patch.object(metrics.time, 'monotonic', side_effect=[0, .1, .105, 1.1]), \
+                 patch.object(metrics.time, 'process_time_ns', side_effect=[500, 700_500]):
                 self.assertEqual(metrics.capture_resources(10, output, 1, 1, proc), 1)
             scan.assert_called_once_with(10, proc)
             row = json.loads(output.read_text())
             self.assertEqual((row['elapsed_s'], row['sample_ms']), (.1, 5))
             self.assertEqual(row['sampler_sleep_s'], 1)
+            self.assertEqual(row['sample_cpu_ns'], 700_000)
             self.assertEqual(row['memory']['pss_kib'], 200)
             self.assertEqual(row['memory']['pss_components_kib'], dict(anon=21, file=159, shmem=18))
             child = proc / '11' / 'smaps_rollup'
@@ -457,6 +459,53 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(sampler, dict(median_ms=4, p95_ms=8, max_ms=8))
             with self.assertRaisesRegex(ValueError, 'sampler p95 8 ms exceeds 7'):
                 metrics.timeline(present, resources, 10, 210, .75, max_sampler_p95_ms=7)
+
+    def test_sampler_cpu_is_separate_and_includes_reads_started_inside_markers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present, resources = self.matched_capture(Path(tmp), 0, fast=False)
+            self.write_sampler_cost(resources, [4]*8 + [250, 4, 4])
+            rows = [json.loads(line) for line in resources.read_text().splitlines()]
+            for row, value in zip(rows, [999, 0, 1, 1, 1, 1, 1, 1, 23, 999, 999]):
+                row['sample_cpu_ns'] = value * 1_000_000
+
+            def summarize():
+                resources.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                return metrics.timeline(present, resources, 10, 210, .75)['resources']
+
+            report = summarize()
+            self.assertEqual(report['samples'], 7)
+            self.assertEqual(report['sampler']['p95_ms'], 250)
+            self.assertEqual(report['sampler_cpu'],
+                             dict(samples=8, median_ms=1, p95_ms=23, max_ms=23, total_ms=29))
+            for bad in (True, None, -1, 0.5, 1 << 63):
+                with self.subTest(bad=bad):
+                    rows[2]['sample_cpu_ns'] = bad
+                    with self.assertRaisesRegex(ValueError, 'invalid sampler CPU duration'):
+                        summarize()
+            del rows[2]['sample_cpu_ns']
+            partial = summarize()
+            self.assertIsNone(partial['sampler_cpu'])
+            self.assertEqual(partial['sampler']['p95_ms'], 250)
+            for row in rows:
+                row['sample_cpu_ns'] = 0
+            self.assertEqual(summarize()['sampler_cpu'],
+                             dict(samples=8, median_ms=0, p95_ms=0, max_ms=0, total_ms=0))
+
+    def test_ab_preserves_each_runs_sampler_cpu_in_both_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pairs = [self.matched_capture(root, i, fast=(i >= 3)) for i in range(6)]
+            logs = [pair[1] for pair in pairs]
+            for i, path in enumerate(logs[:-1]):
+                rows = [dict(json.loads(line), sample_cpu_ns=i * 1_000_000)
+                        for line in path.read_text().splitlines()]
+                path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            timeline = metrics.compare_timeline(pairs[:3], pairs[3:], 10, 210, .75)
+            self.assertEqual([r['sampler_cpu']['p95_ms'] for r in timeline['runs']['baseline']], [0, 1, 2])
+            self.assertIsNone(timeline['runs']['candidate'][-1]['sampler_cpu'])
+            memory = metrics.compare_resources(logs[:3], logs[3:], 0, 3, .75)
+            self.assertEqual(memory['candidate_sampler_cpu'][1]['p95_ms'], 4)
+            self.assertIsNone(memory['candidate_sampler_cpu'][-1])
 
     def test_resource_read_crossing_finish_marker_cannot_set_peak(self):
         with tempfile.TemporaryDirectory() as tmp:
