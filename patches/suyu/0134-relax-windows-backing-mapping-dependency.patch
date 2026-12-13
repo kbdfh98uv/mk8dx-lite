@@ -1,0 +1,92 @@
+diff --git a/src/common/host_memory.cpp b/src/common/host_memory.cpp
+index 85f0bc4..a543cf4 100644
+--- a/src/common/host_memory.cpp
++++ b/src/common/host_memory.cpp
+@@ -8,6 +8,8 @@
+ 
+ #include <iterator>
+ #include <set>
++#include <stdexcept>
++#include <string>
+ #include <ankerl/unordered_dense.h>
+ #include <boost/icl/separate_interval_set.hpp>
+ #include <windows.h>
+@@ -96,13 +98,6 @@ namespace Common {
+ #define MEM_PRESERVE_PLACEHOLDER 0x00000002
+ #endif
+ 
+-using PFN_CreateFileMapping2 = _Ret_maybenull_ HANDLE(WINAPI*)(
+-    _In_ HANDLE File, _In_opt_ SECURITY_ATTRIBUTES* SecurityAttributes, _In_ ULONG DesiredAccess,
+-    _In_ ULONG PageProtection, _In_ ULONG AllocationAttributes, _In_ ULONG64 MaximumSize,
+-    _In_opt_ PCWSTR Name,
+-    _Inout_updates_opt_(ParameterCount) MEM_EXTENDED_PARAMETER* ExtendedParameters,
+-    _In_ ULONG ParameterCount);
+-
+ using PFN_VirtualAlloc2 = _Ret_maybenull_ PVOID(WINAPI*)(
+     _In_opt_ HANDLE Process, _In_opt_ PVOID BaseAddress, _In_ SIZE_T Size,
+     _In_ ULONG AllocationType, _In_ ULONG PageProtection,
+@@ -121,8 +116,9 @@ using PFN_UnmapViewOfFile2 = BOOL(WINAPI*)(_In_ HANDLE Process, _In_ PVOID BaseA
+ template <typename T>
+ static void GetFuncAddress(Common::DynamicLibrary& dll, const char* name, T& pfn) {
+     if (!dll.GetSymbol(name, &pfn)) {
+-        LOG_CRITICAL(HW_Memory, "Failed to load {}", name);
+-        throw std::bad_alloc{};
++        throw std::runtime_error{
++            std::string{"Unsupported Windows memory backend: missing KernelBase.dll export "} +
++            name + ". This engine requires address-space placeholder support."};
+     }
+ }
+ 
+@@ -137,26 +133,26 @@ public:
+ 
+     bool Init() {
+         if (!kernelbase_dll.IsOpen()) {
+-            LOG_CRITICAL(HW_Memory, "Failed to load Kernelbase.dll");
+-            return false;
++            throw std::runtime_error{
++                "Unsupported Windows memory backend: cannot load KernelBase.dll."};
+         }
+-        GetFuncAddress(kernelbase_dll, "CreateFileMapping2", pfn_CreateFileMapping2);
+         GetFuncAddress(kernelbase_dll, "VirtualAlloc2", pfn_VirtualAlloc2);
+         GetFuncAddress(kernelbase_dll, "MapViewOfFile3", pfn_MapViewOfFile3);
+         GetFuncAddress(kernelbase_dll, "UnmapViewOfFile2", pfn_UnmapViewOfFile2);
+ 
+-        if (!pfn_CreateFileMapping2 || !pfn_VirtualAlloc2 || !pfn_MapViewOfFile3 || !pfn_UnmapViewOfFile2) {
+-            LOG_CRITICAL(HW_Memory, "Failed to find functions for virtual allocs");
+-            return false;
+-        }
+-
+         // Allocate backing file map (kart-recomp: plus the fault handler's tail, see kHandlerTail)
+ #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+         const size_t section_size = backing_size + kHandlerTail;
+ #else
+         const size_t section_size = backing_size;
+ #endif
+-        backing_handle = pfn_CreateFileMapping2(INVALID_HANDLE_VALUE, nullptr, FILE_MAP_WRITE | FILE_MAP_READ, PAGE_READWRITE, SEC_COMMIT, section_size, nullptr, nullptr, 0);
++        // This unnamed paging-file section needs no extended mapping parameters.
++        // CreateFileMappingW avoids the newer CreateFileMapping2 dependency.
++        const auto section_bytes = static_cast<ULONG64>(section_size);
++        backing_handle = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr,
++                                              PAGE_READWRITE | SEC_COMMIT,
++                                              static_cast<DWORD>(section_bytes >> 32),
++                                              static_cast<DWORD>(section_bytes), nullptr);
+         if (!backing_handle) {
+             LOG_CRITICAL(HW_Memory, "Failed to allocate {} MiB of backing memory", backing_size >> 20);
+             return false;
+@@ -581,7 +577,6 @@ private:
+     HANDLE backing_handle{}; ///< File based backing memory
+ 
+     DynamicLibrary kernelbase_dll;
+-    PFN_CreateFileMapping2 pfn_CreateFileMapping2{};
+     PFN_VirtualAlloc2 pfn_VirtualAlloc2{};
+     PFN_MapViewOfFile3 pfn_MapViewOfFile3{};
+     PFN_UnmapViewOfFile2 pfn_UnmapViewOfFile2{};
+@@ -950,7 +945,7 @@ HostMemory::HostMemory(size_t backing_size_, size_t virtual_size_)
+     virtual_base = nullptr;
+ #else
+     // Try to allocate a fastmem arena.
+-    // The implementation will fail with std::bad_alloc on errors.
++    // Required Windows API failures propagate instead of using the fallback buffer.
+     impl = std::make_unique<HostMemory::Impl>(AlignUp(backing_size, PageAlignment), AlignUp(virtual_size, PageAlignment) + HugePageSize);
+     if (impl->Init()) {
+         backing_base = impl->backing_base;
