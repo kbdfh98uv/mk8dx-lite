@@ -1,0 +1,82 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -5486,6 +5486,48 @@
+         }
+         key.assign(packed, static_cast<size_t>(out - packed));
+         return true;
++    }
++
++    // Fallback devices cache allocated sets. Append their existing exact key
++    // in chunks instead of updating the string for every individual field.
++    static void BuildAllocatedDescriptorKey(std::string& key, VkDescriptorSetLayout layout,
++                                            const std::vector<VkWriteDescriptorSet>& writes) {
++        if (writes.empty()) {
++            key.assign(reinterpret_cast<const char*>(&layout), sizeof(layout));
++            return;
++        }
++        key.clear();
++        std::array<char, 512> packed;
++        size_t used = 0;
++        const auto put = [&](const auto& value) {
++            if (used + sizeof(value) > packed.size()) [[unlikely]] {
++                key.append(packed.data(), used);
++                used = 0;
++            }
++            std::memcpy(packed.data() + used, &value, sizeof(value));
++            used += sizeof(value);
++        };
++        put(layout);
++        for (const auto& w : writes) {
++            put(w.dstBinding);
++            put(w.descriptorType);
++            put(w.descriptorCount);
++            for (u32 k = 0; k < w.descriptorCount; ++k) {
++                if (w.pBufferInfo) {
++                    const auto& b = w.pBufferInfo[k];
++                    put(b.buffer);
++                    put(b.offset);
++                    put(b.range);
++                }
++                if (w.pImageInfo) {
++                    const auto& im = w.pImageInfo[k];
++                    put(im.sampler);
++                    put(im.imageView);
++                    put(im.imageLayout);
++                }
++            }
++        }
++        key.append(packed.data(), used);
+     }
+
+     void PushDrawDescriptors(VkPipelineLayout layout, const std::vector<VkWriteDescriptorSet>& writes) {
+@@ -6009,28 +6051,7 @@
+         }
+         if (!prog->push) {
+             std::string& key = draw_descriptor_key;
+-            key.clear();
+-            const auto put = [&key](const void* p, size_t n) { key.append(static_cast<const char*>(p), n); };
+-            put(&prog->set_layout, sizeof(prog->set_layout));
+-            for (const auto& w : writes) {
+-                put(&w.dstBinding, sizeof(w.dstBinding));
+-                put(&w.descriptorType, sizeof(w.descriptorType));
+-                put(&w.descriptorCount, sizeof(w.descriptorCount));
+-                for (u32 k = 0; k < w.descriptorCount; ++k) {
+-                    if (w.pBufferInfo) {
+-                        const auto& b = w.pBufferInfo[k];
+-                        put(&b.buffer, sizeof(b.buffer));
+-                        put(&b.offset, sizeof(b.offset));
+-                        put(&b.range, sizeof(b.range));
+-                    }
+-                    if (w.pImageInfo) {
+-                        const auto& im = w.pImageInfo[k];
+-                        put(&im.sampler, sizeof(im.sampler));
+-                        put(&im.imageView, sizeof(im.imageView));
+-                        put(&im.imageLayout, sizeof(im.imageLayout));
+-                    }
+-                }
+-            }
++            BuildAllocatedDescriptorKey(key, prog->set_layout, writes);
+             if (const auto it = descriptor_cache.find(key); it != descriptor_cache.end()) {
+                 set = it->second;
+                 ++descriptor_cache_hits;

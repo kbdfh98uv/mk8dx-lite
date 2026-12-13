@@ -207,6 +207,7 @@ def main():
         apply('native-uint-output-mask.patch', (patches / '0113-cache-integer-output-mask-on-bind.patch').read_text())
         apply('native-render-pass-formats.patch', (patches / '0114-record-render-pass-formats-only-for-validation.patch').read_text())
         apply('native-exact-image-storage-search.patch', (patches / '0115-reuse-exact-image-search-for-storage-fallback.patch').read_text())
+        apply('native-allocated-descriptor-cache-key.patch', (patches / '0116-batch-allocated-descriptor-cache-key-writes.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         uint_begin = uint_source.index('    static u32 UintOutputMask(')
         uint_end = uint_source.index('    ProgramEntry* GetProgram(', uint_begin)
@@ -1010,8 +1011,13 @@ int main() {
         subprocess.run([str(root / 'dynamic_test')], env=dyn_env, check=True)
         assert 'BindDrawDescriptorSet(prog->layout, set);' in source
         assert 'if (prog->push) {\n            PushDrawDescriptors(prog->layout, writes);' in source
-        assert 'put(&w.descriptorCount, sizeof(w.descriptorCount));' in source
-        assert 'sizeof(VkDescriptorImageInfo)' not in source[source.index('std::string& key = draw_descriptor_key;'):source.index('if (const auto it = descriptor_cache.find(key);')]
+        allocated_begin = source.index('    static void BuildAllocatedDescriptorKey(')
+        allocated_end = source.index('    void PushDrawDescriptors(', allocated_begin)
+        allocated_definition = source[allocated_begin:allocated_end]
+        assert 'put(w.descriptorCount);' in allocated_definition
+        assert 'sizeof(VkDescriptorImageInfo)' not in allocated_definition
+        assert source.index('BuildAllocatedDescriptorKey(key, prog->set_layout, writes);') < source.index(
+            'if (const auto it = descriptor_cache.find(key);')
         desc_begin = source.index('    void BindDrawDescriptorSet(')
         desc_end = source.index('    // Only ordinary consecutive pushes', desc_begin)
         desc_helpers = source[desc_begin:desc_end]
@@ -1554,6 +1560,13 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
                         str(image_lookup), '-o', str(root / 'sample_image_lookup')], check=True)
         subprocess.run([str(root / 'sample_image_lookup')], check=True)
+        allocated_key_fixture = (ROOT / 'tests/allocated_descriptor_key_fixture.cpp').read_text()
+        allocated_key = root / 'allocated_descriptor_key.cpp'
+        allocated_key.write_text(allocated_key_fixture.replace('/* EXACT_ALLOCATED_DESCRIPTOR_KEY */',
+                                                                  exact_block('    static void BuildAllocatedDescriptorKey(', '\n    }')))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
+                        str(allocated_key), '-o', str(root / 'allocated_descriptor_key')], check=True)
+        subprocess.run([str(root / 'allocated_descriptor_key')], check=True)
         assert source.count('LowSpec::RunJobs(') == 5
         assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source
