@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <vector>
+#include <string>
 
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
@@ -14,6 +15,14 @@ constexpr u32 VK_FORMAT_UNDEFINED = 0, VK_FORMAT_D32_SFLOAT_S8_UINT = 77;
 constexpr u32 VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO = 100, VK_STRUCTURE_TYPE_RENDERING_INFO = 101;
 constexpr u32 VK_IMAGE_LAYOUT_GENERAL = 150, VK_ATTACHMENT_LOAD_OP_LOAD = 160, VK_ATTACHMENT_STORE_OP_STORE = 170;
 
+constexpr u32 VK_FORMAT_R8G8B8A8_UNORM = 12, VK_FORMAT_R8G8B8A8_SRGB = 14;
+constexpr u32 VK_FORMAT_B8G8R8A8_UNORM = 15, VK_FORMAT_A8B8G8R8_UNORM_PACK32 = 16;
+constexpr u32 VK_IMAGE_ASPECT_COLOR_BIT = 1;
+namespace fmt { template <class... A> std::string format(const char*, A&&...) { return {}; } }
+struct VkImageCopy {
+    struct { u32 aspect, level, layer, count; } srcSubresource, dstSubresource;
+    struct { u32 width, height, depth; } extent;
+};
 struct VkRenderingAttachmentInfo {
     u32 sType;
     const void* pNext;
@@ -33,11 +42,14 @@ struct Image {
     u32 id, width, height, levels, guest_width;
     bool scaled;
     float scale, wide;
-    struct { VkFormat format; } info;
+    struct { VkFormat format; bool depth = false; } info;
+    u32 image = 1, layers = 1;
 };
 struct DrawState {
     std::vector<Image*> colors;
-    std::vector<u32> color_formats, color_levels, color_layers, bc_copies;
+    std::vector<u32> color_formats, color_levels, color_layers;
+    struct BcCopy { Image* proxy; Image* bc; u32 level, layer; };
+    std::vector<BcCopy> bc_copies;
     Image* depth = nullptr;
     u32 depth_layer = 0;
 };
@@ -46,6 +58,12 @@ struct Driver {
     std::array<VkRenderingAttachmentInfo, 8> colors{};
     VkRenderingAttachmentInfo depth{};
     bool has_depth = false, has_stencil = false;
+    unsigned ends = 0, copies = 0;
+    void vkCmdEndRendering(int) { ++ends; }
+    void vkCmdCopyImage(int, u32, u32, u32, u32, u32 count, const VkImageCopy* r) {
+        assert(count == 1 && r->extent.depth == 1);
+        ++copies;
+    }
     void vkCmdBeginRendering(int, const VkRenderingInfo* ri) {
         ++calls;
         assert(ri->sType == VK_STRUCTURE_TYPE_RENDERING_INFO && ri->layerCount == 1);
@@ -65,8 +83,23 @@ struct Backend {
     bool rendering = false, flush = false, draw_check = false;
     u64 last_draw_pipeline = 42;
     u32 preparations = 0, flushes = 0;
-    std::vector<Image*> pass_colors;
-    std::vector<u32> pass_bc_copies, pass_view_formats;
+    Image* pass_first_color = nullptr;
+    std::vector<DrawState::BcCopy> pass_bc_copies;
+    std::vector<u32> pass_view_formats, dumps;
+    bool dump_frame = false;
+    unsigned pass_index = 0, depth_dumps = 0, bc_copies_done = 0, barriers = 0;
+    Image* read_image = nullptr;
+    unsigned read_kind = 0, read_level = 0, read_layer = 0;
+    void MemoryBarrier() { ++barriers; }
+    void ReadbackDepth(Image* img, const std::string&, u32 layer) {
+        read_image = img; read_kind = 1; read_layer = layer;
+    }
+    void ReadbackRaw(Image* img, const std::string&, u32 layer) {
+        read_image = img; read_kind = 2; read_layer = layer;
+    }
+    void ReadbackImage(Image* img, const std::string&, u32, u32, u32 layer, u32 level) {
+        read_image = img; read_kind = 3; read_layer = layer; read_level = level;
+    }
     Image* pass_depth = nullptr;
     float pass_scale = 0, pass_wide = 0;
     u32 pass_depth_layer = 0, pass_guest_width = 0, pass_color_format = 0,
@@ -79,6 +112,7 @@ struct Backend {
         return img->id + 100 * format + 10000 * level + 1000000 * layer;
     }
     /* EXACT_BEGIN_RENDERING */
+    /* EXACT_END_RENDERING */
 };
 int main() {
     unsigned cases = 0;
@@ -114,6 +148,7 @@ int main() {
             assert(b.pass_view_formats.empty() && b.pass_view_formats.capacity() == 0);
         }
         if (drew) {
+            assert(b.pass_first_color == (st.colors.empty() ? nullptr : st.colors.front()));
             if (draw_check) assert(b.pass_view_formats.size() == b.vk.count);
             assert(b.vk.w == want_w && b.vk.h == want_h && b.vk.count == std::min(8u, count));
             assert(b.vk.has_depth == (depth_kind != 0) && b.vk.has_stencil == (depth_kind == 2));
@@ -138,8 +173,40 @@ int main() {
             st.depth = &depth;
             assert(b.BeginRendering(st) && b.vk.calls == 2 && b.vk.count == 0);
             assert(b.pass_view_formats.empty());
+            assert(b.pass_first_color == nullptr);
         }
         ++cases;
     }
-    std::printf("%u render attachment equivalence cases PASS\n", cases);
+    for (unsigned mode = 0; mode < 7; ++mode) {
+        Backend b;
+        DrawState st;
+        Image color{100, 512, 256, 4, 512, false, 1, 1, {18}};
+        Image later{200, 512, 256, 4, 512, false, 1, 1, {19}};
+        Image depth{300, 512, 256, 1, 512, false, 1, 1, {77, true}};
+        st.colors = {&color, &later};
+        st.depth = &depth;
+        st.depth_layer = 5;
+        st.color_formats = {mode == 2 ? VK_FORMAT_R8G8B8A8_UNORM : color.info.format, later.info.format};
+        st.color_levels = {2, 0};
+        st.color_layers = {3, 0};
+        st.bc_copies = {{&color, &later, 0, 0}};
+        if (mode == 0) st.colors.clear();
+        if (mode == 1) st.colors[0] = nullptr;
+        if (mode == 5) color.info.depth = true;
+        if (mode == 6) color.guest_width = 256;
+        b.dump_frame = mode != 4;
+        assert(b.BeginRendering(st));
+        b.pass_draws = 1;
+        st.colors.assign(1, &later); // diagnostics must use the prior pass's first slot
+        b.EndRendering();
+        assert(b.vk.ends == 1 && b.vk.copies == 1 && b.bc_copies_done == 1 && b.barriers == 2);
+        if (mode <= 1) assert(b.read_kind == 1 && b.read_image == &depth && b.read_layer == 5);
+        else if (mode == 2) assert(b.read_kind == 2 && b.read_image == &color && b.read_layer == 3);
+        else if (mode == 3)
+            assert(b.read_kind == 3 && b.read_image == &color && b.read_layer == 3 && b.read_level == 2);
+        else assert(b.read_kind == 0 && b.read_image == nullptr);
+        b.EndRendering();
+        assert(b.vk.ends == 1);
+    }
+    std::printf("%u render attachment equivalence cases and 7 readback/copy routes PASS\n", cases);
 }

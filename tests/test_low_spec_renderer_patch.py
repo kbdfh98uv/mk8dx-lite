@@ -230,6 +230,8 @@ def main():
               (patches / '0129-copy-only-pipeline-walk-state.patch').read_text())
         apply('native-program-memo-key.patch',
               (patches / '0130-borrow-cached-program-stage-keys.patch').read_text())
+        apply('native-pass-first-color.patch',
+              (patches / '0131-retain-only-first-color-target-for-pass-diagnostics.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         assert 'texture_prefetch_deferred_bursts,texture_deferred_skipped_draws' in uint_source
         assert 'textures_deferred_frames, skip_deferred);' in uint_source
@@ -1633,7 +1635,8 @@ int main() {
         attachment_fixture = (ROOT / 'tests/render_attachment_prefix_fixture.cpp').read_text()
         attachment_test = root / 'render_attachment_prefix_test.cpp'
         attachment_test.write_text(attachment_fixture.replace('/* EXACT_BEGIN_RENDERING */',
-                                                               exact_block('    bool BeginRendering(', '\n    }')))
+                                                               exact_block('    bool BeginRendering(', '\n    }'))
+                                   .replace('/* EXACT_END_RENDERING */', exact_block('    void EndRendering(', '\n    }')))
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', '-Wno-missing-field-initializers', str(attachment_test), '-o',
                         str(root / 'render_attachment_prefix_test')], check=True)

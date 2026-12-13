@@ -1,0 +1,52 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4883,24 +4883,24 @@
+             if (!pass_bc_copies.empty()) MemoryBarrier();
+             pass_bc_copies.clear();
+             if (dump_frame && pass_draws > 0 && pass_depth &&
+-                (pass_colors.empty() || !pass_colors[0]) && depth_dumps < 4) {
++                !pass_first_color && depth_dumps < 4) {
+                 ++depth_dumps;
+                 ReadbackDepth(pass_depth, fmt::format("pass{:03}_draws{}_depth_layer{}", pass_index, pass_draws,
+                                                       pass_depth_layer),
+                               pass_depth_layer);
+             }
+-            if (dump_frame && pass_draws > 0 && !pass_colors.empty() && pass_colors[0] &&
+-                !pass_colors[0]->info.depth && pass_colors[0]->guest_width >= 480 && dumps.size() < 120) {
++            if (dump_frame && pass_draws > 0 && pass_first_color &&
++                !pass_first_color->info.depth && pass_first_color->guest_width >= 480 && dumps.size() < 120) {
+                 const VkFormat used = pass_color_format;
+-                const bool rgba8_view = used != pass_colors[0]->info.format &&
++                const bool rgba8_view = used != pass_first_color->info.format &&
+                                         (used == VK_FORMAT_R8G8B8A8_UNORM || used == VK_FORMAT_R8G8B8A8_SRGB ||
+                                          used == VK_FORMAT_B8G8R8A8_UNORM || used == VK_FORMAT_A8B8G8R8_UNORM_PACK32);
+                 const auto name = fmt::format("pass{:03}_draws{}{}", pass_index, pass_draws,
+                                               pass_color_layer ? fmt::format("_layer{}", pass_color_layer) : "");
+                 if (rgba8_view) {
+-                    ReadbackRaw(pass_colors[0], name + "_asRGBA8", pass_color_layer);
++                    ReadbackRaw(pass_first_color, name + "_asRGBA8", pass_color_layer);
+                 } else {
+-                    ReadbackImage(pass_colors[0], name + (pass_color_level ? fmt::format("_mip{}", pass_color_level) : ""),
++                    ReadbackImage(pass_first_color, name + (pass_color_level ? fmt::format("_mip{}", pass_color_level) : ""),
+                                   640, 360, pass_color_layer, pass_color_level);
+                 }
+             }
+@@ -5124,7 +5124,7 @@
+         last_draw_pipeline = VK_NULL_HANDLE;
+         vk.vkCmdBeginRendering(cmd, &ri);
+         rendering = true;
+-        pass_colors = st.colors;
++        pass_first_color = st.colors.empty() ? nullptr : st.colors.front();
+         pass_bc_copies = st.bc_copies;
+         pass_depth = st.depth;
+         pass_depth_layer = st.depth_layer;
+@@ -11807,7 +11807,7 @@
+     u64 dumps_done = 0, qualifying_frames = 0, next_fs_dump = 0;
+     bool dump_frame = false;
+     std::vector<std::pair<std::string, std::pair<u64, std::pair<u32, u32>>>> dumps;
+-    std::vector<Image*> pass_colors;
++    Image* pass_first_color = nullptr; ///< Only slot zero is used by pass readback diagnostics.
+     VkFormat pass_color_format = VK_FORMAT_UNDEFINED;
+     Image* pass_depth = nullptr;
+     std::vector<DrawState::BcCopy> pass_bc_copies;
