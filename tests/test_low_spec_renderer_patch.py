@@ -211,7 +211,24 @@ def main():
         apply('native-borrow-snapshot-jobs.patch', (patches / '0117-borrow-already-partitioned-snapshot-jobs.patch').read_text())
         apply('native-prefetch-key-membership.patch', (patches / '0118-use-inline-and-dense-texture-prefetch-membership.patch').read_text())
         apply('native-init-live-image-barriers.patch', (patches / '0119-initialize-only-live-image-barriers.patch').read_text())
+        apply('native-reserve-buffer-records.patch', (patches / '0120-reserve-only-buffer-descriptor-records.patch').read_text())
         uint_source = (root / RENDERER).read_text()
+        # Reuse the mixed-descriptor fixture with the final layout builder and
+        # exact draw-side reserve. The older fixture above still tests patch 0107.
+        append_begin = uint_source.index('    static void AppendProgramBindings(')
+        append_end = uint_source.index('\n    }', append_begin) + len('\n    }')
+        (root / 'native_storage_uniform_append.inc').write_text(uint_source[append_begin:append_end] + '\n')
+        field = next(line.strip() for line in uint_source.splitlines() if 'u32 draw_buffer_infos = 0;' in line)
+        reserve = next(line.strip() for line in uint_source.splitlines() if 'buffer_infos.reserve(prog->draw_buffer_infos)' in line)
+        (root / 'native_buffer_info_count.inc').write_text(field + '\n')
+        (root / 'native_buffer_info_reserve.inc').write_text(reserve + '\n')
+        assert uint_source.count('buffer_infos.push_back({ring, *off,') == 2
+        buffer_exe = root / 'native_buffer_info_reserve_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-DBUFFER_INFO_RESERVE', '-I', str(root),
+                        str(ROOT / 'tests/native_storage_uniform_write_fixture.cpp'),
+                        '-o', str(buffer_exe)], check=True)
+        subprocess.run([str(buffer_exe)], check=True)
         uint_begin = uint_source.index('    static u32 UintOutputMask(')
         uint_end = uint_source.index('    ProgramEntry* GetProgram(', uint_begin)
         binding = '        st.uint_output_mask = UintOutputMask(st);'

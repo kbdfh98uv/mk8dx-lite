@@ -1,0 +1,31 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1281,6 +1281,7 @@
+     u64 code_hash = 0; ///< of the stages' code: shader memory is reused across courses
+     VkPipelineLayout motion_layout = VK_NULL_HANDLE; ///< kart-recomp: set 0 = set_layout, set 1 = object-motion resources
+     u32 uint_outputs = 0; ///< as translated
++    u32 draw_buffer_infos = 0; ///< one record per uniform or storage buffer binding
+     /// Recorder only: the translator's cbuf questions, (NVN stage, index, offset, value, TextureTypeForHandle(value)).
+     std::vector<std::array<u32, 5>> record_answers;
+ };
+@@ -4550,6 +4551,10 @@
+
+     static void AppendProgramBindings(ProgramEntry& entry, std::vector<VkDescriptorSetLayoutBinding>& bindings,
+                                       const Shader::Info& info, VkShaderStageFlags stage_flag, size_t si, u32& binding) {
++        // Draw writes point into the scratch vector. Count exactly the records
++        // the draw path appends (one per buffer binding, not per array entry).
++        entry.draw_buffer_infos += static_cast<u32>(
++            info.constant_buffer_descriptors.size() + info.storage_buffers_descriptors.size());
+         const u32 uniform_base = binding;
+         const auto add = [&](VkDescriptorType type, const auto& list, auto fallback_write) {
+             for (u32 i = 0; i < list.size(); ++i) {
+@@ -5821,7 +5826,7 @@
+         buffer_infos.clear();
+         image_infos.clear();
+         writes.reserve(prog->descriptors.size());
+-        buffer_infos.reserve(prog->descriptors.size());
++        buffer_infos.reserve(prog->draw_buffer_infos);
+         image_infos.reserve(prog->draw_image_elements);
+         for (const auto& d : prog->descriptors) {
+             const auto& stage = prog->stages[d.stage_index];
