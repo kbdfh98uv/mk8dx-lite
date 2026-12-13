@@ -1,0 +1,125 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index 8222d70..f1015d8 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -507,22 +507,29 @@ VkShaderStageFlagBits VkStage(Shader::Stage stage) {
+ /// record time anyway. One cache per thread (the speculative builder reads them too); KARTRECOMP_DESC_CACHE=0 turns it off.
+ std::atomic<u64> g_desc_generation{1};
+-struct DescCache {
+-    struct Entry {
+-        u64 gen = 0;
+-        u32 id = 0;
+-        bool ok = false;
+-        std::array<u8, 32> raw{};
+-    };
+-    std::array<Entry, 4096> tsc{};
+-    std::array<Entry, 8192> tic{};
++struct DescCacheEntry {
++    u64 gen = 0;
++    u32 id = 0;
++    bool ok = false;
++    std::array<u8, 32> raw{};
+ };
+-bool CachedDescriptor(bool texture, u32 id, void* out32) {
++
++bool DescriptorCacheEnabled() {
+     static const bool on = [] { const char* v = std::getenv("KARTRECOMP_DESC_CACHE"); return !(v && *v == '0'); }();
+-    if (!on) return texture ? Core::NvnHost::ReadTextureDescriptor(id, out32) : Core::NvnHost::ReadSamplerDescriptor(id, out32);
+-    thread_local std::unique_ptr<DescCache> cache = std::make_unique<DescCache>();
++    return on;
++}
++
++template <bool Texture>
++bool CachedDescriptor(u32 id, void* out32) {
++    constexpr auto read = Texture ? Core::NvnHost::ReadTextureDescriptor : Core::NvnHost::ReadSamplerDescriptor;
++    if (!DescriptorCacheEnabled()) return read(id, out32);
++    constexpr size_t count = Texture ? 8192 : 4096;
++    // Speculative shader builders only use texture descriptors. Do not allocate or
++    // initialize sampler entries on any thread that never reads them.
++    using Table = std::array<DescCacheEntry, count>;
++    thread_local auto cache = std::make_unique<Table>();
+     const u64 gen = g_desc_generation.load(std::memory_order_relaxed);
+-    DescCache::Entry& e = texture ? cache->tic[id & 8191] : cache->tsc[id & 4095];
++    DescCacheEntry& e = (*cache)[id & (count - 1)];
+     if (e.gen != gen || e.id != id) {
+-        e.ok = texture ? Core::NvnHost::ReadTextureDescriptor(id, e.raw.data()) : Core::NvnHost::ReadSamplerDescriptor(id, e.raw.data());
++        e.ok = read(id, e.raw.data());
+         e.gen = gen;
+         e.id = id;
+@@ -2528,5 +2535,5 @@ private:
+         Tegra::Texture::TSCEntry tsc{};
+         const u32 id = static_cast<u32>((handle >> 20) & 0xFFF);
+-        if (!CachedDescriptor(false, id, &tsc)) {
++        if (!CachedDescriptor<false>(id, &tsc)) {
+             return depth_compare ? shadow_sampler : sampler;
+         }
+@@ -4440,5 +4447,5 @@ private:
+                               PrefetchTextureKeySet& keys) {
+         Tegra::Texture::TICEntry tic{};
+-        if (!CachedDescriptor(true, id, &tic)) {
++        if (!CachedDescriptor<true>(id, &tic)) {
+             return;
+         }
+@@ -4969,5 +4976,5 @@ private:
+                 Tegra::Texture::TICEntry tic{};
+                 std::string what = "?";
+-                if (CachedDescriptor(true, id, &tic)) {
++                if (CachedDescriptor<true>(id, &tic)) {
+                     const VideoCommon::ImageInfo info{tic};
+                     what = fmt::format("pf{} {}x{}x{} t{}", static_cast<int>(info.format), info.size.width,
+@@ -6443,5 +6450,5 @@ private:
+                     u8 bytes[64]{};
+                     Tegra::Texture::TICEntry tic{};
+-                    const bool have_tic = CachedDescriptor(true, static_cast<u32>(handle & 0xFFFFF), &tic);
++                    const bool have_tic = CachedDescriptor<true>(static_cast<u32>(handle & 0xFFFFF), &tic);
+                     if (have_tic) Core::NvnHost::ReadGpuMemory(tic.Address(), bytes, sizeof(bytes));
+                     std::string hex;
+@@ -6470,5 +6477,5 @@ private:
+                     bool pinned_lod = false;
+                     if (Tegra::Texture::TICEntry tic{};
+-                        CachedDescriptor(true, static_cast<u32>(handle & 0xFFFFF), &tic)) {
++                        CachedDescriptor<true>(static_cast<u32>(handle & 0xFFFFF), &tic)) {
+                         // The view's mip range (bloom samples one level of its chain).
+                         base_level = tic.res_min_mip_level;
+@@ -6478,5 +6485,5 @@ private:
+                         // level, so the view never overlaps the attachment.
+                         if (Tegra::Texture::TSCEntry tsc{};
+-                            CachedDescriptor(false, static_cast<u32>((handle >> 20) & 0xFFF), &tsc) &&
++                            CachedDescriptor<false>(static_cast<u32>((handle >> 20) & 0xFFF), &tsc) &&
+                             tsc.mipmap_filter != Tegra::Texture::TextureMipmapFilter::None &&
+                             tsc.MinLod() == tsc.MaxLod() && tsc.LodBias() == 0.0f) {
+@@ -6491,5 +6498,5 @@ private:
+                             ++miprange_logs;
+                             Tegra::Texture::TSCEntry tsc{};
+-                            CachedDescriptor(false, static_cast<u32>((handle >> 20) & 0xFFF), &tsc);
++                            CachedDescriptor<false>(static_cast<u32>((handle >> 20) & 0xFFF), &tsc);
+                             KartRe::Log("dumpframe pass{:03} mip view id={:#x} tic levels {}..{} (image {}) tsc lod {}..{} bias {} mipfilter {} rendering level {}",
+                                         pass_index, handle & 0xFFFFF, base_level, tic.res_max_mip_level.Value(), img->levels,
+@@ -6563,5 +6570,5 @@ private:
+             if (handle != 0 && !white_specs.empty()) {
+                 Tegra::Texture::TICEntry tic{};
+-                if (CachedDescriptor(true, static_cast<u32>(handle & 0xFFFFF), &tic)) {
++                if (CachedDescriptor<true>(static_cast<u32>(handle & 0xFFFFF), &tic)) {
+                     const VideoCommon::ImageInfo ti{tic};
+                     for (const auto& spec : white_specs) {
+@@ -6579,5 +6586,5 @@ private:
+                     if (dump_frame && td.type == Shader::TextureType::Color3D) {
+                         Tegra::Texture::TICEntry tic{};
+-                        CachedDescriptor(true, static_cast<u32>(handle & 0xFFFFF), &tic);
++                        CachedDescriptor<true>(static_cast<u32>(handle & 0xFFFFF), &tic);
+                         const TextureDesc td3 = Core::NvnHost::LookupTextureId(static_cast<u32>(handle & 0xFFFFF));
+                         KartRe::Log("3d slot uploaded: slot={} id={:#x} gpu={:#x} desc {}x{}x{} f{} t{} pool={:#x} off={:#x}",
+@@ -6641,5 +6648,5 @@ private:
+     VkImageView GetSampledView(u32 id, Shader::TextureType type) {
+         Tegra::Texture::TICEntry tic{};
+-        if (!CachedDescriptor(true, id, &tic)) {
++        if (!CachedDescriptor<true>(id, &tic)) {
+             if (FirstGraphicsDiagnostic(view_fail_logged, 0x8000'0000'0000'0000ULL | id)) {
+                 KartRe::Log("sampled view: TIC {:#x} unreadable (shader type {})", id, static_cast<int>(type));
+@@ -7278,5 +7285,5 @@ private:
+             const u32 id = pre_scan++ % count;
+             Tegra::Texture::TICEntry tic{};
+-            if (!CachedDescriptor(true, id, &tic) || tic.Address() == 0) continue;
++            if (!CachedDescriptor<true>(id, &tic) || tic.Address() == 0) continue;
+             const u64 key = TicKey(tic);
+             if (sampled.contains(key) || !pre_seen.insert(key).second) continue;
