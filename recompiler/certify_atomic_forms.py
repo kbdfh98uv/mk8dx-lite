@@ -14,6 +14,7 @@ from pathlib import Path
 import shutil
 import struct
 import tempfile
+from linked_atomics import form
 from build_bundle import NAMES, read_module
 from inspect_image import parse, require
 from emit_c import generate
@@ -28,23 +29,6 @@ STORE = C.CFUNCTYPE(None, C.c_void_p, U64, C.c_uint32, U64)
 EXSTORE = C.CFUNCTYPE(C.c_uint32, C.c_void_p, U64, C.c_uint32, U64)
 CLEAR = C.CFUNCTYPE(None, C.c_void_p)
 EVENT = C.CFUNCTYPE(C.c_uint, C.c_void_p, C.c_uint, U64, C.c_uint32, U64)
-
-
-def form(w):
-    op = {0x085f7c00:'LDXR', 0x085ffc00:'LDAXR',
-          0x08dffc00:'LDAR', 0x089ffc00:'STLR'}.get(w & 0x3ffffc00)
-    if not op:
-        op = {0x08007c00:'STXR', 0x0800fc00:'STLXR'}.get(w & 0x3fe0fc00)
-    if op:
-        rt, rn, rs = w & 31, (w >> 5) & 31, (w >> 16) & 31
-        if op in ('STXR','STLXR') and rs != 31 and (rs == rt or rs == rn):
-            raise ValueError('constrained-unpredictable store-exclusive encoding')
-        return op, 1 << (w >> 30), rt, rn, rs
-    if w & 0xfffff0ff == 0xd503305f:
-        return 'CLREX', 0, 31, 31, 31
-    if w & 0xfffff0ff == 0xd50330bf and (w >> 8) & 3:
-        return 'DMB', 0, 31, 31, 31
-    return None
 
 
 def inventory(exefs):

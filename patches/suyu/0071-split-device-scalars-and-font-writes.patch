@@ -1,0 +1,127 @@
+diff --git a/src/core/device_memory_manager.inc b/src/core/device_memory_manager.inc
+--- a/src/core/device_memory_manager.inc
++++ b/src/core/device_memory_manager.inc
+@@ -24,7 +24,7 @@
+ #include "core/device_memory.h"
+ #include "core/device_memory_manager.h"
+ #include "core/memory.h"
+-#include "kart_runtime/reservation_journal.h"
++#include "kart_runtime/split_scalar.h"
+ 
+ namespace Core {
+ 
+@@ -366,6 +366,16 @@
+ template <typename Traits>
+ template <typename T>
+ void DeviceMemoryManager<Traits>::Write(DAddr address, T value) {
++    if (address >= device_as_size || sizeof(T) > device_as_size - address) [[unlikely]] {
++        return;
++    }
++    const auto boundary = Memory::YUZU_PAGESIZE;
++    const auto first = boundary - (address & (boundary - 1));
++    if (first < sizeof(T)) [[unlikely]] {
++        KartRuntime::StoreSplitScalar(address, first, value,
++            [this](u64 va) { return GetPointer<u8>(va); });
++        return;
++    }
+     T* ptr = GetPointer<T>(address);
+     if (!ptr) [[unlikely]] {
+         return;
+@@ -382,6 +392,15 @@
+ template <typename Traits>
+ template <typename T>
+ T DeviceMemoryManager<Traits>::Read(DAddr address) const {
++    if (address >= device_as_size || sizeof(T) > device_as_size - address) [[unlikely]] {
++        return {};
++    }
++    const auto boundary = Memory::YUZU_PAGESIZE;
++    const auto first = boundary - (address & (boundary - 1));
++    if (first < sizeof(T)) [[unlikely]] {
++        return KartRuntime::LoadSplitScalar<T>(address, first,
++            [this](u64 va) { return GetPointer<u8>(va); });
++    }
+     const T* ptr = GetPointer<T>(address);
+     T result{};
+     if (!ptr) [[unlikely]] {
+diff --git a/src/video_core/memory_manager.cpp b/src/video_core/memory_manager.cpp
+--- a/src/video_core/memory_manager.cpp
++++ b/src/video_core/memory_manager.cpp
+@@ -13,7 +13,7 @@
+ #include "core/hle/kernel/k_page_table.h"
+ #include "core/hle/kernel/k_process.h"
+ #include "memory_manager.h"
+-#include "kart_runtime/reservation_journal.h"
++#include "kart_runtime/split_scalar.h"
+ #include "video_core/guest_memory.h"
+ #include "video_core/host1x/host1x.h"
+ #include "video_core/invalidation_accumulator.h"
+@@ -246,6 +246,15 @@
+ 
+ template <typename T>
+ T MemoryManager::Read(GPUVAddr addr) const {
++    if (addr >= address_space_size || sizeof(T) > address_space_size - addr) [[unlikely]] {
++        return {};
++    }
++    const auto boundary = std::min<u64>(page_size, 1ULL << cpu_page_bits);
++    const auto first = boundary - (addr & (boundary - 1));
++    if (first < sizeof(T)) [[unlikely]] {
++        return KartRuntime::LoadSplitScalar<T>(addr, first,
++            [this](u64 va) { return GetPointer(va); });
++    }
+     if (auto page_pointer{GetPointer(addr)}; page_pointer) {
+         // NOTE: Avoid adding any extra logic to this fast-path block
+         return KartRuntime::ReservationJournal::LoadScalar<T>(page_pointer);
+@@ -258,6 +267,16 @@
+ 
+ template <typename T>
+ void MemoryManager::Write(GPUVAddr addr, T data) {
++    if (addr >= address_space_size || sizeof(T) > address_space_size - addr) [[unlikely]] {
++        return;
++    }
++    const auto boundary = std::min<u64>(page_size, 1ULL << cpu_page_bits);
++    const auto first = boundary - (addr & (boundary - 1));
++    if (first < sizeof(T)) [[unlikely]] {
++        KartRuntime::StoreSplitScalar(addr, first, data,
++            [this](u64 va) { return GetPointer(va); });
++        return;
++    }
+     if (auto page_pointer{GetPointer(addr)}; page_pointer) {
+         // NOTE: Avoid adding any extra logic to this fast-path block
+         auto journal = KartRuntime::ReservationJournal::Process().Acquire();
+diff --git a/src/core/hle/service/ns/platform_service_manager.cpp b/src/core/hle/service/ns/platform_service_manager.cpp
+--- a/src/core/hle/service/ns/platform_service_manager.cpp
++++ b/src/core/hle/service/ns/platform_service_manager.cpp
+@@ -9,6 +9,7 @@
+ #include <vector>
+ #include <boost/container/static_vector.hpp>
+ 
++#include "kart_runtime/reservation_journal.h"
+ #include "common/assert.h"
+ #include "common/common_types.h"
+ #include "common/logging.h"
+@@ -168,7 +169,11 @@
+ }
+ 
+ Kernel::KSharedMemory& IPlatformServiceManager::FontSharedMemory() {
+-    std::memcpy(kernel.GetFontSharedMem().GetPointer(), impl->shared_font.data(), impl->shared_font.size());
++    {
++        auto* dest = kernel.GetFontSharedMem().GetPointer();
++        auto lease = KartRuntime::ReservationJournal::Process().BeginWrite(dest, impl->shared_font.size());
++        std::memcpy(dest, impl->shared_font.data(), impl->shared_font.size());
++    }
+     return kernel.GetFontSharedMem();
+ }
+ 
+@@ -202,7 +207,11 @@
+     LOG_DEBUG(Service_NS, "called");
+ 
+     // Create shared font memory object
+-    std::memcpy(kernel.GetFontSharedMem().GetPointer(), impl->shared_font.data(), impl->shared_font.size());
++    {
++        auto* dest = kernel.GetFontSharedMem().GetPointer();
++        auto lease = KartRuntime::ReservationJournal::Process().BeginWrite(dest, impl->shared_font.size());
++        std::memcpy(dest, impl->shared_font.data(), impl->shared_font.size());
++    }
+ 
+     // FIXME: this shouldn't belong to the kernel
+     *out_shared_memory_native_handle = &kernel.GetFontSharedMem();

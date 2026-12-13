@@ -22,6 +22,9 @@ on:
       - 'tests/test_engine_guest_boot.py'
       - 'tests/test_pinned_exclusive_monitor.py'
       - 'recompiler/build_bundle.py'
+      - 'recompiler/certify_engine_reservations.py'
+      - 'recompiler/emit_c.py'
+      - 'recompiler/aot_*.h'
       - 'tests/test_module_guard.ps1'
       - 'tests/test_fetch_fork_safety.sh'
 permissions:
@@ -83,6 +86,8 @@ jobs:
           name: synthetic-guest-boot-evidence
           path: ${{ runner.temp }}/guest-boot-evidence
           if-no-files-found: ignore
+      - name: Verify strict AOT reservations and precise alignment faults
+        run: CC=gcc-12 python3 recompiler/certify_engine_reservations.py --engine eng/bin/mk8d-engine --version "$ENGINE_VERSION"
       - name: Stage engine-only validation artifact
         shell: bash
         run: |

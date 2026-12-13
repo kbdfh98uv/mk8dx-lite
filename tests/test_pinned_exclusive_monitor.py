@@ -181,6 +181,12 @@ def main():
         subprocess.run([str(root/'test')],check=True,timeout=30)
         subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-O2','-Wall','-Wextra','-Werror','-pthread','-I',str(root/'kart_runtime'),str(fork/'src/kart_runtime/tests/test_reservation_journal.cpp'),'-o',str(root/'journal-test')],check=True)
         subprocess.run([str(root/'journal-test')],check=True,timeout=30)
+        for name in ("query_report", "split_scalar", "reservation_lease", "device_scalar_journal", "kernel_copy_journal"):
+            source = fork / "src/kart_runtime/tests" / f"test_{name}.cpp"
+            binary = root / name
+            subprocess.run([os.environ.get("CXX", "c++"), "-std=c++20", "-O2", "-Wall",
+                            "-Wextra", "-Werror", "-pthread", str(source), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=30)
 
 if __name__=='__main__':
     main()

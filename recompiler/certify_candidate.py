@@ -22,6 +22,7 @@ from inspect_image import ImageError, U64, parse, require
 from relocate import plan, align
 from run_bundle import Context, P, U64T, bind, validate_layout
 from production_manifest import render_manifest
+import linked_atomics
 
 EXPORTS=('recomp_image_abi','recomp_image_features','recomp_image_entry',
          'kart_aot_experimental_verify_v1','recomp_image_guard_gen_v1',
@@ -131,12 +132,17 @@ def alignment_form(word):
 
 
 def verify(session,mappings):
+    probe = bind(session.host, 'kart_candidate_cert_atomic_v1', C.c_uint,
+                 [P, C.POINTER(Context), C.POINTER(Fault), C.POINTER(linked_atomics.Probe)])
+    def run_probe(ctx, fault, cell):
+        return probe(session.handle, ctx, fault, cell)
     results=[];targets=[0,1,U64];choices=[]
     for m in mappings:
         seg=next(s for s in m.image.segments if 'x' in s.flags)
         targets.extend((m.bias+seg.va,m.bias+seg.va+len(seg.data)-4,m.bias+seg.va+1))
     targets=tuple(dict.fromkeys(targets))
     for m in mappings:
+        atomic_sites = atomic_cases = 0
         counts=Counter();cases=0;direct=0;events=Counter();alignment=Counter();faults=0;br=blr=ret=None
         seg=next(s for s in m.image.segments if 'x' in s.flags)
         begin=m.bias+seg.va;end=begin+len(seg.data)
@@ -163,6 +169,10 @@ def verify(session,mappings):
                 c=state(pc);expected=Context.from_buffer_copy(c);expected.pc=(pc+4*imm)&U64;expected.chain_budget=0
                 if major==0x25:expected.x[30]=pc+4
                 status,_=session.execute(c);require(status==0 and bytes(c)==bytes(expected),'native direct mismatch');direct+=1
+            if (word & 0x3f000000) == 0x08000000 or word >> 16 == 0xd503:
+                checked = linked_atomics.check(run_probe, state, Fault, pc, word)
+                atomic_sites += int(bool(checked))
+                atomic_cases += checked
             form=alignment_form(word)
             if form and form[1]>1:
                 op,size,rn=form
@@ -198,6 +208,7 @@ def verify(session,mappings):
                 status,f=session.execute(c);require(status==2 and bytes(c)==bytes(expected) and
                     (f.kind,f.op,f.pc,f.word,f.address)==(1,op,pc,word,U64),'native SE1 translation fault mismatch')
         results.append(dict(module=m.name,entries=len(seg.data)//4,direct_sites=direct,
+                    atomic_sites=atomic_sites,atomic_cases=atomic_cases,
                     indirect_sites=dict(counts),indirect_cases=cases,events=dict(events),
                     alignment_events=dict(alignment),undefined_events=faults))
     cross=miss=0;return_pc=0x7ffffffffc
@@ -216,7 +227,7 @@ def verify(session,mappings):
                 require(status==1 and c.pc==dest and c.chain_budget==1 and not c.halted,'native invalid target accepted');miss+=1
     return dict(modules=results,entries=sum(m['entries'] for m in results),
                 cross_module=cross,invalid_targets=miss,production_ready=False,
-                scope='native ABI6 full-text coverage, control transfers and SE1 event/alignment transport; not Horizon delivery')
+                scope='native ABI6 full-text coverage, control transfers and single-cell atomic callbacks and SE1 event/alignment transport; not Horizon delivery')
 
 
 def certify(exefs,bundle,expected,cxx='c++'):

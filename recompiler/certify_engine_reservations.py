@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Strict engine synthetic test: same-value, ABA, unrelated granule and CLREX."""
+"""Strict engine synthetic test: same-value, ABA, unrelated granule CLREX, retry and alignment faults."""
 import argparse,hashlib,json,os,re,shutil,struct,subprocess,sys,tempfile,time
 from pathlib import Path
 
@@ -39,22 +39,60 @@ def program():
     for size in range(4):
         def str_(rt,rn=1):return 0x39000000|(size<<30)|(rn<<5)|rt
         def ldx(acq=False):return (0x085ffc00 if acq else 0x085f7c00)|(size<<30)|(1<<5)|3
-        def stx(rel=False):return (0x0800fc00 if rel else 0x08007c00)|(size<<30)|(4<<16)|(1<<5)|7
-        def ldar():return 0x08dffc00|(size<<30)|(1<<5)|5
+        def stx(rel=False,rn=1):return (0x0800fc00 if rel else 0x08007c00)|(size<<30)|(4<<16)|(rn<<5)|7
+        def ldar(rn=1):return 0x08dffc00|(size<<30)|(rn<<5)|5
         def stlr():return 0x089ffc00|(size<<30)|(1<<5)|2
         emit(str_(2),ldx());equal(3,9);emit(str_(2),stx());fail(0x34000004);emit(ldar());equal(5,9)
         emit(ldx(),str_(7),str_(2),stx());fail(0x34000004);emit(ldar());equal(5,9)
         emit(ldx(True),str_(7,6),stx(True));fail(0x35000004);emit(ldar());equal(5,17)
         emit(str_(2),ldx(True),stlr(),stx(True));fail(0x34000004);emit(ldar());equal(5,9)
         emit(ldx(),0xd5033f5f,stx());fail(0x34000004);emit(ldar());equal(5,9)
+        # Both a successful store and a failed one consume the reservation.
+        emit(ldx(),stx());equal(4,0);emit(stx(True));equal(4,1);emit(ldar());equal(5,17)
+        emit(str_(2),ldx(True),str_(7),stx(True));equal(4,1);emit(stx());equal(4,1)
+        emit(ldar());equal(5,17)
+        # A store at a different address must fail without changing its target.
+        emit(str_(2,6),ldx(),stx(rn=6));equal(4,1)
+        emit(ldar(6));equal(5,9)
     success=len(w)*4;emit(0);failure=len(w);emit(1)
     for idx,op in fix:w[idx]=op|((failure-idx)<<5)
     return w,success
 
 
-def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--engine',type=Path,required=True);p.add_argument('--version',required=True);a=p.parse_args();engine=a.engine.resolve()
-    words,success=program()
+# Each fault terminates a fresh guest. A fallthrough reaches a different UDF.
+ALIGNMENT = ((0x485ffc23, 8), (0x4804fc27, 9), (0x88dffc25, 10), (0x889ffc22, 11))
+
+
+def verify(report, lines, success, word=0, operation=7):
+    def require(condition, reason):
+        if not condition:
+            raise RuntimeError(reason)
+
+    bases = re.findall(r'^\s*(0x[0-9a-fA-F]+)\s+main\s*$', report, re.M)
+    require(len(bases) == 1, 'expected one main mapping')
+    base = int(bases[0], 16)
+    kind, address = (3, base + 0x2061) if word else (0, 0)
+    expected = (f'pc={base + success:#x} word={word:#x} kind={kind} '
+                f'op={operation} address={address:#x}')
+    events = re.findall(r'SE1 guest process exception: thread=\d+ (.*)', lines)
+    require(events == [expected], f'expected {expected}, got {events}')
+    for marker in ('static -> JIT', 'JIT -> static', 'unresolved import traps'):
+        values = re.findall(r'^\s*' + re.escape(marker) + r'\s*:\s*(\d+)\b', report, re.M)
+        require(values == ['0'], f'{marker}: {values}')
+    require(re.search(r'(?<![0-9])0 \(0 lookup miss, 0 unimplemented opcode\)', report)
+            and 'no transitions - fully static' in report, 'incomplete static coverage')
+    require(not re.search(r'^\s*threads killed with no JIT fallback\s*:\s*[1-9]', report, re.M),
+            'guest thread killed')
+    blocks = re.findall(r'^\s*static blocks executed\s*:\s*(\d+)', report, re.M)
+    require(len(blocks) == 1 and int(blocks[0]) > 0, 'missing native execution')
+    return int(blocks[0])
+
+
+def run(a, engine, word=0, operation=7):
+    if word:
+        words, success = [0x14000002, 0x1000, adr(1, 8, 0x2061), word, 1], 12
+    else:
+        words, success = program()
     with tempfile.TemporaryDirectory() as td:
         root=Path(td);exefs=root/'exefs';exefs.mkdir();romfs=root/'romfs';romfs.mkdir();bundle=root/'bundle';coverage=root/'coverage.txt'
         (exefs/'rtld').write_bytes(nso('rtld',[0x14000002,0x1000,adr(1,8,0x3000),0xd61f0020]));(exefs/'main').write_bytes(nso('main',words));(exefs/'main.npdm').write_bytes(metadata())
@@ -77,12 +115,17 @@ def main():
                     proc.terminate()
                     try:proc.wait(timeout=3)
                     except subprocess.TimeoutExpired:proc.kill();proc.wait()
-        modules=dict((name,int(addr,16)) for addr,name in re.findall(r'^\s*(0x[0-9a-fA-F]+)\s+(rtld|main)\s*$',report,re.M));pc=modules['main']+success
-        assert re.search(rf'SE1 guest process exception: thread=\d+ pc={pc:#x} word=0x0 kind=0 op=7 address=0x0',lines),lines[-3000:]
-        for marker in ('static -> JIT','JIT -> static','unresolved import traps'):
-            assert re.search(r'^\s*'+re.escape(marker)+r'\s*:\s*0(?:\s|$)',report,re.M),report
-        assert '0 (0 lookup miss, 0 unimplemented opcode)' in report and 'no transitions - fully static' in report
-        assert not re.search(r'^\s*threads killed with no JIT fallback\s*:\s*[1-9]',report,re.M)
-        blocks=int(re.search(r'^\s*static blocks executed\s*:\s*(\d+)',report,re.M).group(1));assert blocks>0
-        print(json.dumps(dict(widths=[8,16,32,64],scenarios_per_width=5,native_blocks=blocks,zero_fallback=True,scope='actual strict CPU backend, synthetic guest, GPU disabled')))
-if __name__=='__main__':main()
+        return verify(report, lines, success, word, operation)
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--engine',type=Path,required=True);p.add_argument('--version',required=True);a=p.parse_args();engine=a.engine.resolve()
+    blocks = run(a, engine)
+    faults = [run(a, engine, word, op) for word, op in ALIGNMENT]
+    print(json.dumps(dict(widths=[8, 16, 32, 64], scenarios_per_width=8,
+                          native_blocks=blocks, alignment_fault_blocks=faults,
+                          zero_fallback=True, scope='strict CPU backend, synthetic guest, GPU disabled')))
+
+
+if __name__ == '__main__':
+    main()

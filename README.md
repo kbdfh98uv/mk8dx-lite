@@ -11,7 +11,7 @@ Experimental low-spec, ahead-of-time (AOT) native recompilation project for Mari
 | Graphics | Compatible Vulkan GPUs, including integrated and entry-level discrete graphics |
 | Memory | Minimize RAM and VRAM use; no fixed RAM target or certified minimum yet |
 | Acceptance | Normal game speed; 720p or lower output; mean ≥30 native FPS, 1% low ≥24 FPS as a target, not a result |
-| Active development | `low-spec-optimization` — phase 10, native lowering and production ABI integration |
+| Active development | `low-spec-optimization` — phase 11, AArch64 semantics and atomic memory validation |
 
 The fork has two distinct execution paths: the existing static exporter and patched engine, and an experimental independent recompiler/runtime. The latter is not yet a playable release. Prior upstream gameplay claims and isolated microbenchmarks are not proof of performance on low-end PCs. Full engine and retail-title certification remain open.
 

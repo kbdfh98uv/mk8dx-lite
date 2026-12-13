@@ -29,7 +29,52 @@ struct FaultOutput {
     uint32_t word;
     uint64_t address;
 };
+// One instruction, one synthetic data cell. The text guard and SE1 mailbox
+// remain those of the negotiated session. No actual guest memory is writable.
+struct AtomicProbe {
+    uint64_t address, value;
+    unsigned mode, operation, width, calls;
+};
 struct Session {
+    AtomicProbe* probe=nullptr;
+    static bool Access(Session& s, unsigned op, uint64_t address, unsigned size) noexcept {
+        auto& p=*s.probe;
+        p.operation=op;
+        p.address=address;
+        p.width=size;
+        if(++p.calls!=1 || (size!=1 && size!=2 && size!=4 && size!=8)) {
+            s.ctx->halted=2;
+            return false;
+        }
+        if(p.mode!=2)return true;
+        const auto word=static_cast<uint32_t>(Read(&s,s.ctx->pc,0));
+        const auto operation=static_cast<E::Operation>(op);
+        const auto fault=op<10
+            ? s.events.RecordExclusiveFault(E::FaultKind::Permission,operation,s.ctx->pc,word,address)
+            : s.events.RecordDataFault(E::FaultKind::Permission,operation,s.ctx->pc,word,address);
+        s.ctx->halted=fault==E::Status::FaultQueued ? E::FaultHalt : 2;
+        return false;
+    }
+    static uint64_t Mask(unsigned size) noexcept {return UINT64_MAX >> (64-size*8);}
+    static uint64_t ExclusiveLoad(void* raw,uint64_t addr,uint32_t size) noexcept {
+        auto& s=*static_cast<Session*>(raw);
+        return Access(s,8,addr,size) ? s.probe->value & Mask(size) : 0;
+    }
+    static uint32_t ExclusiveStore(void* raw,uint64_t addr,uint32_t size,uint64_t value) noexcept {
+        auto& s=*static_cast<Session*>(raw);
+        if(!Access(s,9,addr,size) || s.probe->mode==1)return 1;
+        s.probe->value=value & Mask(size);
+        return 0;
+    }
+    static void Store(void* raw,uint64_t addr,uint32_t size,uint64_t value) noexcept {
+        auto& s=*static_cast<Session*>(raw);
+        if(Access(s,11,addr,size))s.probe->value=value & Mask(size);
+    }
+    static void Clear(void* raw) noexcept {
+        auto& p=*static_cast<Session*>(raw)->probe;
+        ++p.calls;
+        p.operation=12; // fixture tag only
+    }
     struct Text {uint64_t begin,size;const uint8_t* bytes;};
     std::array<Text,D::MaxModules> text{};
     size_t count=0;
@@ -45,6 +90,7 @@ struct Session {
     }
     static uint64_t Read(void* raw,uint64_t address,uint32_t size) noexcept {
         auto& s=*static_cast<Session*>(raw);
+        if(size && s.probe)return Access(s,10,address,size) ? s.probe->value & Mask(size) : 0;
         if(size||(address&3)){if(s.ctx)s.ctx->halted=2;return 0;}
         const auto* t=s.Find(address,4);if(!t)return 0;
         uint32_t word;std::memcpy(&word,t->bytes+(address-t->begin),4);
@@ -114,4 +160,21 @@ API unsigned kart_candidate_cert_run_v1(Session* s,GuestContextView* ctx,FaultOu
         if(ctx->pending_svc!=UINT64_MAX)return finish(5);
     }
     return finish(0);
+}
+
+// mode 0: success, 1: lost reservation, 2: permission fault.
+API unsigned kart_candidate_cert_atomic_v1(Session* s,GuestContextView* ctx,
+                                            FaultOutput* fault,AtomicProbe* probe) {
+    if(!s || !ctx || !probe || s->probe || s->ctx || probe->mode>2 ||
+       probe->calls || ctx->chain_budget!=1)return 4;
+    const auto saved=s->mem;
+    s->probe=probe;
+    s->mem.store=Session::Store;
+    s->mem.excl_load=Session::ExclusiveLoad;
+    s->mem.excl_store=Session::ExclusiveStore;
+    s->mem.clear_excl=Session::Clear;
+    const auto result=kart_candidate_cert_run_v1(s,ctx,fault);
+    s->mem=saved;
+    s->probe=nullptr;
+    return result;
 }
