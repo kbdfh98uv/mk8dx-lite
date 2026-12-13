@@ -94,7 +94,9 @@ class MetricsTests(unittest.TestCase):
                 (root / 'fdinfo').mkdir(parents=True)
                 tail = ' '.join(['S', str(parent)] + ['0'] * 5 + ['400', '321', '17', '27', '16', '7'] + ['0'] * 6 + ['123'])
                 (root / 'stat').write_text(f'{pid} (name with (parentheses)) {tail}')
-                (root / 'smaps_rollup').write_text('Pss: 100 kB\nSwapPss: 20 kB\n')
+                (root / 'smaps_rollup').write_text(
+                    f'Pss: 100 kB\nSwapPss: 20 kB\nPss_Anon: {pid} kB\n'
+                    f'Pss_File: {90-pid} kB\nPss_Shmem: 9 kB\n')
                 (root / 'fdinfo' / '5').write_text(
                     'drm-driver: i915\ndrm-client-id: 2\ndrm-memory-system: 512 KiB\n')
             (proc / 'meminfo').write_text('MemAvailable: 4096 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n')
@@ -108,6 +110,12 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual((row['elapsed_s'], row['sample_ms']), (.1, 5))
             self.assertEqual(row['sampler_sleep_s'], 1)
             self.assertEqual(row['memory']['pss_kib'], 200)
+            self.assertEqual(row['memory']['pss_components_kib'], dict(anon=21, file=159, shmem=18))
+            child = proc / '11' / 'smaps_rollup'
+            child.write_text('Pss: 100 kB\nSwapPss: 20 kB\nPss_Anon: 90 kB\nPss_File: 9 kB\n')
+            partial = metrics.sample(10, proc)
+            self.assertEqual(partial['pss_kib'], 200)
+            self.assertIsNone(partial['pss_components_kib'])
             self.assertEqual(row['engine_cpu'], dict(pid=10, start_ticks=123, ticks=23, user_ticks=16, system_ticks=7,
                                                     ticks_per_second=os.sysconf('SC_CLK_TCK')))
             self.assertEqual(row['engine_page_faults'], dict(minor=400, major=17))
@@ -138,6 +146,35 @@ class MetricsTests(unittest.TestCase):
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
         return path
 
+    @staticmethod
+    def write_pss_components(path, samples):
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for row, value in zip(rows, samples):
+            row['memory']['pss_components_kib'] = value
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+    def test_pss_composition_distinguishes_total_peak_from_component_peaks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.resource_file(Path(tmp) / 'resources', 1000)
+            values = [None, dict(anon=790, file=210, shmem=0),
+                      dict(anon=600, file=390, shmem=11), dict(anon=620, file=300, shmem=80),
+                      dict(anon=705, file=280, shmem=18), None]
+            self.write_pss_components(path, values)
+            report = metrics.resource_stats(path, 1, 5, 1.5)
+            self.assertEqual(report['peak_pss_kib'], 1004)
+            self.assertEqual(report['pss_composition'],
+                             dict(at_total_peak_kib=dict(anon=705, file=280, shmem=18),
+                                  component_peaks_kib=dict(anon=790, file=390, shmem=80)))
+            for bad in (None, {}, dict(anon=True, file=0, shmem=0),
+                        dict(anon=2000, file=0, shmem=0), dict(anon=-1, file=0, shmem=0)):
+                with self.subTest(bad=bad):
+                    partial = list(values)
+                    partial[2] = bad
+                    self.write_pss_components(path, partial)
+                    report = metrics.resource_stats(path, 1, 5, 1.5)
+                    self.assertIsNone(report['pss_composition'])
+                    self.assertEqual(report['peak_pss_kib'], 1004)
+
     def test_resource_comparison_uses_window_and_handles_zero_swap(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -145,6 +182,7 @@ class MetricsTests(unittest.TestCase):
             b = [self.resource_file(root / f'b{i}', 900+i, missing_at=0) for i in range(3)]
             result = metrics.compare_resources(a, b, 1, 5, 1.5)
             self.assertEqual(result['candidate_samples'], [4, 4, 4])
+            self.assertEqual(result['baseline_pss_composition'], [None]*3)
             self.assertEqual(result['baseline_host_swap_io'], [None]*3)
             self.assertEqual(result['candidate_host_memory_pressure'], [None]*3)
             self.assertEqual(result['baseline_host_cpu_pressure'], [None]*3)
@@ -529,6 +567,8 @@ class MetricsTests(unittest.TestCase):
             for i, (present, resources) in enumerate(paths):
                 self.write_host_swap(resources, [(j * i, 200 + j * 2) for j in range(11)])
                 self.write_psi(resources, [(j * i * 1000, j * 500) for j in range(11)])
+                self.write_pss_components(resources, [dict(anon=300 + 5*j, file=100 + i, shmem=0)
+                                                      for j in range(11)])
                 self.write_psi(resources, [f'some total={j * i * 100}' for j in range(11)], resource='cpu')
                 self.write_psi(resources, [(j * i * 10, j * 5) for j in range(11)], resource='io')
                 rows = [json.loads(line) for line in resources.read_text().splitlines()]
@@ -555,6 +595,10 @@ class MetricsTests(unittest.TestCase):
                 modes = report['runs'][label][0]['engine_cpu_modes']
                 self.assertAlmostEqual(modes['user_avg_cores'], expected_user)
                 self.assertAlmostEqual(modes['system_avg_cores'], .2)
+            composition = report['runs']['candidate'][0]['pss_composition']
+            self.assertGreater(composition['at_total_peak_kib']['anon'], 300)
+            self.assertEqual(composition['at_total_peak_kib']['file'], 103)
+            self.assertNotIn('pss_composition', report['resources'])
             self.assertEqual(report['runs']['candidate'][0]['host_swap_io'],
                              dict(in_pages=15, out_pages=10, sampled_s=2.5))
             self.assertEqual(report['runs']['candidate'][0]['host_memory_pressure'],

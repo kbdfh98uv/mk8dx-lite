@@ -68,10 +68,14 @@ def descendants(root, proc):
     return seen
 
 
+PSS_KINDS = {'anon': 'Pss_Anon', 'file': 'Pss_File', 'shmem': 'Pss_Shmem'}
+
+
 def sample(root, proc=Path('/proc'), *, pids=None):
     memory = fields(proc / 'meminfo')
     vm = dict(line.split() for line in (proc / 'vmstat').read_text().splitlines())
     pss = swap_pss = count = missing = 0
+    components = dict.fromkeys(PSS_KINDS, 0)
     for pid in descendants(root, proc) if pids is None else pids:
         try:
             m = fields(proc / str(pid) / 'smaps_rollup')
@@ -81,9 +85,16 @@ def sample(root, proc=Path('/proc'), *, pids=None):
             pss += m['Pss']
             swap_pss += m['SwapPss']
             count += 1
+            if components is not None:
+                for kind, key in PSS_KINDS.items():
+                    if key not in m:
+                        components = None
+                        break
+                    components[kind] += m[key]
         except OSError:
             missing += 1
     return dict(processes=count, missing=missing, pss_kib=pss, swap_pss_kib=swap_pss,
+                pss_components_kib=components if count and not missing else None,
                 mem_available_kib=memory['MemAvailable'],
                 swap_used_kib=memory['SwapTotal'] - memory['SwapFree'],
                 pswpin_pages=int(vm['pswpin']), pswpout_pages=int(vm['pswpout']))
@@ -474,6 +485,9 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     if not all(map(math.isfinite, (start, end, max_gap))) or not (0 <= start < end and max_gap > 0):
         raise ValueError('invalid capture window or maximum gap')
     pss, swap, available, sample_ms = [], [], [], []
+    components_peak = dict.fromkeys(PSS_KINDS, 0)
+    composition_at_peak = None
+    peak_pss_for_composition = -1
     sample_gaps = []
     sample_starts = boundary_samples_skipped = 0
     sleeps = set()
@@ -549,6 +563,19 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                 if memory['missing'] or not memory['processes']:
                     raise ValueError('capture contains incomplete process memory')
                 pss.append(memory['pss_kib'])
+                if components_peak is not None:
+                    parts = memory.get('pss_components_kib')
+                    if (not isinstance(parts, dict) or parts.keys() != PSS_KINDS.keys() or
+                            any(type(value) is not int or not 0 <= value <= pss[-1]
+                                for value in parts.values())):
+                        # Optional in Linux and unavailable in older captures.
+                        components_peak = None
+                    else:
+                        for kind, value in parts.items():
+                            components_peak[kind] = max(components_peak[kind], value)
+                        if pss[-1] > peak_pss_for_composition:
+                            peak_pss_for_composition = pss[-1]
+                            composition_at_peak = parts
                 swap.append(memory['swap_pss_kib'])
                 available.append(memory['mem_available_kib'])
                 # These /proc/vmstat counters describe activity on the whole
@@ -644,6 +671,10 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     result = dict(samples=len(pss), boundary_samples_skipped=boundary_samples_skipped,
                   median_pss_kib=statistics.median(pss), peak_pss_kib=max(pss),
                   peak_swap_pss_kib=max(swap), min_host_available_kib=min(available))
+    result['pss_composition'] = None
+    if components_peak is not None:
+        result['pss_composition'] = dict(at_total_peak_kib=composition_at_peak,
+                                         component_peaks_kib=components_peak)
     result['host_swap_io'] = None  # legacy/partial capture, not zero activity
     if swap_io_samples == len(pss):
         start_t, (first_in, first_out) = first_swap_io
@@ -773,6 +804,8 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
                   candidate_samples=[r['samples'] for r in b], metrics=metrics,
                   baseline_cadence=[r['sampling_cadence'] for r in a],
                   candidate_cadence=[r['sampling_cadence'] for r in b],
+                  baseline_pss_composition=[r['pss_composition'] for r in a],
+                  candidate_pss_composition=[r['pss_composition'] for r in b],
                   baseline_host_swap_io=[r['host_swap_io'] for r in a],
                   candidate_host_swap_io=[r['host_swap_io'] for r in b],
                   baseline_host_memory_pressure=[r['host_memory_pressure'] for r in a],
@@ -852,6 +885,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                                 boundary_samples_skipped=run['resources']['boundary_samples_skipped'],
                                 sampling_cadence=run['resources']['sampling_cadence'],
                                 sampler=run['resources']['sampler'],
+                                pss_composition=run['resources']['pss_composition'],
                                 host_swap_io=run['resources']['host_swap_io'],
                                 host_memory_pressure=run['resources']['host_memory_pressure'],
                                 host_cpu_pressure=run['resources']['host_cpu_pressure'],

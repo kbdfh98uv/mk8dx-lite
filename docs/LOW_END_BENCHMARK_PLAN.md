@@ -161,6 +161,16 @@ counts. This distinguishes isolated spikes from sustained uneven pacing; it
 does not count dropped display frames, attribute the delay to a resource, or
 rank builds. Legacy summaries report unknown streaks rather than zero.
 
+When Linux exposes `Pss_Anon`, `Pss_File` and `Pss_Shmem` in
+[`smaps_rollup`](https://docs.kernel.org/filesystems/proc.html), the reports
+add `pss_composition` for the same complete process-tree samples. Read
+`at_total_peak_kib` to see anonymous, file-backed and shared-memory PSS at
+the first observed total PSS peak. `component_peaks_kib` lists each category's
+own observed peak; they may occur at different times and must not be summed.
+Rounding can make the three values at one sample differ slightly from total
+PSS. If any selected sample lacks a category, the composition is unknown,
+not zero. This uses the existing reads and is not a GPU-memory measurement.
+
 The resource and timeline reports include system-wide
 [Linux PSI](https://docs.kernel.org/accounting/psi.html) for memory
 (`host_memory_pressure`), CPU scheduling (`host_cpu_pressure`), and I/O
