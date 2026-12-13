@@ -76,10 +76,7 @@ struct Backend {
         st.colors = c.index;
         st.uint_output_mask = c.index;
     }
-    static void ProgramKeyInto(std::vector<u64>& key, const std::vector<u64>& program, u32 mask) {
-        key.assign(program.begin(), program.end());
-        key.push_back(mask);
-    }
+/* EXACT_PROGRAM_LOOKUP_KEY */
     static std::optional<VkPrimitiveTopology> MapTopology(u32 raw) {
         if (raw >= 4) return {};
         return raw;
@@ -129,9 +126,9 @@ static Command Program(u64 id, unsigned stage = 0) {
 }
 static Backend MakeBackend() {
     Backend b;
-    for (u32 target = 0; target < 2; ++target) {
-        b.programs.emplace(std::vector<u64>{1, target}, ProgramEntry{});
-        b.programs.emplace(std::vector<u64>{2, target}, ProgramEntry{});
+    for (u64 program : {1, 2}) {
+        b.programs.emplace(std::vector<u64>{program}, ProgramEntry{});
+        b.programs.emplace(std::vector<u64>{program, UINT64_MAX, 1}, ProgramEntry{});
     }
     return b;
 }

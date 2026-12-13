@@ -1,0 +1,59 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3897,12 +3897,15 @@
+
+     using TextureTable = std::array<std::array<u64, 32>, 6>;
+
+-    static void ProgramKeyInto(std::vector<u64>& key, const std::vector<u64>& stages, u32 uint_mask) {
+-        key.assign(stages.begin(), stages.end());
+-        if (uint_mask) {
+-            key.push_back(~0ULL);
+-            key.push_back(uint_mask);
+-        }
++    static const std::vector<u64>& ProgramLookupKey(std::vector<u64>& scratch,
++                                                    const std::vector<u64>& stages, u32 uint_mask) {
++        // Regular output uses the immutable stage vector as-is. Only an
++        // integer-output variant needs an extended key in reusable scratch.
++        if (!uint_mask) return stages;
++        scratch.assign(stages.begin(), stages.end());
++        scratch.push_back(~0ULL);
++        scratch.push_back(uint_mask);
++        return scratch;
+     }
+
+     /// Bit i: color target i is an unsigned-integer format (shader outputs uint).
+@@ -3932,10 +3935,9 @@
+         if (memo && last_program && last_program_mask == uint_mask && last_program_stages == stages) {
+             return last_program;
+         }
+-        std::vector<u64>& keyed = program_key_scratch;
+-        ProgramKeyInto(keyed, stages, uint_mask);
+-        const std::vector<u64>& datas = keyed;
+-        if (const auto it = programs.find(datas); it != programs.end()) {
++        const auto& datas = ProgramLookupKey(program_key_scratch, stages, uint_mask);
++        const auto [it, inserted] = programs.try_emplace(datas);
++        if (!inserted) {
+             if (it->second.speculative) {
+                 if (SpeculationHolds(it->second, stages, st.textures)) {
+                     it->second.speculative = false;
+@@ -3953,7 +3955,7 @@
+             }
+             return &it->second;
+         }
+-        ProgramEntry& entry = programs[datas];
++        ProgramEntry& entry = it->second;
+         entry = BuildProgram(stages, st.textures, uint_mask);
+         if (!entry.ok) {
+             ++program_failures;
+@@ -4340,8 +4342,8 @@
+                 const u32 raw_topology = static_cast<u32>(c.args[0]);
+                 if (checked_topology && *checked_topology == raw_topology) continue;
+                 checked_topology = raw_topology;
+-                ProgramKeyInto(program_key, st.program, st.uint_output_mask);
+-                const auto it = programs.find(program_key);
++                const auto& datas = ProgramLookupKey(program_key, st.program, st.uint_output_mask);
++                const auto it = programs.find(datas);
+                 if (it == programs.end() || !it->second.ok || it->second.unsupported_resources) continue;
+                 const auto topology = MapTopology(raw_topology);
+                 if (!topology) continue;

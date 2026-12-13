@@ -217,6 +217,7 @@ def main():
         apply('native-log-texture-deferrals.patch',
               (patches / '0122-log-prefetch-deferrals-and-skipped-draws.patch').read_text())
         apply('native-prebuild-shader-stage-views.patch', (patches / '0123-borrow-prebuild-shader-stage-views.patch').read_text())
+        apply('native-program-lookup-key.patch', (patches / '0124-skip-ordinary-program-key-copies.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         assert 'texture_prefetch_deferred_bursts,texture_deferred_skipped_draws' in uint_source
         assert 'textures_deferred_frames, skip_deferred);' in uint_source
@@ -243,7 +244,15 @@ def main():
         targets_begin = uint_source.index('    void ApplyRenderTargets(')
         assert uint_source.rindex('st.color_formats.push_back(view_format);', targets_begin) < uint_source.index(binding, targets_begin)
         assert 'const u32 uint_mask = st.uint_output_mask;' in uint_source
-        assert 'ProgramKeyInto(program_key, st.program, st.uint_output_mask);' in uint_source
+        assert 'ProgramLookupKey(program_key, st.program, st.uint_output_mask)' in uint_source
+        assert 'const auto [it, inserted] = programs.try_emplace(datas);' in uint_source
+        key_begin = uint_source.index('    static const std::vector<u64>& ProgramLookupKey(')
+        (root / 'native_program_lookup_key.inc').write_text(uint_source[key_begin:uint_begin])
+        key_exe = root / 'program_lookup_key'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root), str(ROOT / 'tests/native_program_lookup_key_fixture.cpp'),
+                        '-o', str(key_exe)], check=True)
+        subprocess.run([str(key_exe)], check=True)
         uint_fixture = (ROOT / 'tests/uint_output_mask_fixture.cpp').read_text()
         uint_test = root / 'uint_output_mask_test.cpp'
         uint_test.write_text(uint_fixture.replace('/* EXACT_MASK */', uint_source[uint_begin:uint_end])
@@ -1459,32 +1468,10 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(regions_test), '-o', str(root / 'texture_regions_test')], check=True)
         subprocess.run([str(root / 'texture_regions_test')], check=True)
-        assert source.count('ProgramKeyInto(') == 3
+        assert source.count('ProgramLookupKey(') == 3
         assert 'programs.find(ProgramKey(' not in source
         assert 'std::string key = PipelineKey(' not in source
         assert 'queued_attrs.Keep(layout.attrs), queued_binds.Keep(layout.binds)' in source
-        # Compile the actual shared key generator, without the Vulkan dependencies.
-        begin = source.index('    static void ProgramKeyInto(')
-        end = source.index('\n    }', begin) + len('\n    }')
-        key_test = root / 'key_test.cpp'
-        key_test.write_text('#include <vector>\n#include <cstdint>\n#include <cassert>\n'
-                            'using u64 = std::uint64_t; using u32 = std::uint32_t;\n'
-                            + source[begin:end] + r'''
-int main() {
-    std::vector<u64> scratch;
-    for (u32 mask : {0u, 1u, 255u, 0u}) {
-        for (const std::vector<u64>& stages : {std::vector<u64>{}, {1, 2, 3}, {~0ULL}}) {
-            auto expected = stages;
-            if (mask) { expected.push_back(~0ULL); expected.push_back(mask); }
-            ProgramKeyInto(scratch, stages, mask);
-            assert(scratch == expected);
-        }
-    }
-}
-''')
-        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
-                        '-Werror', str(key_test), '-o', str(root / 'key_test')], check=True)
-        subprocess.run([str(root / 'key_test')], check=True)
         begin = source.index('    static void PipelineKeyInto(')
         end = source.index('\n    }', begin) + len('\n    }')
         pipeline_fixture = (ROOT / 'tests/pipeline_key_fixture.cpp').read_text()
@@ -1638,7 +1625,8 @@ int main() {
         subprocess.run([str(root / 'pipeline_queue_test')], check=True)
         walk_fixture = (ROOT / 'tests/pipeline_prebuild_walk_fixture.cpp').read_text()
         walk_test = root / 'pipeline_prebuild_walk.cpp'
-        walk_test.write_text(walk_fixture.replace('/* EXACT_WALK */', arena + ';\n' + queue))
+        walk_test.write_text(walk_fixture.replace('/* EXACT_PROGRAM_LOOKUP_KEY */', uint_source[key_begin:uint_begin])
+                            .replace('/* EXACT_WALK */', arena + ';\n' + queue))
         walk_exe = root / 'pipeline_prebuild_walk'
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(walk_test), '-o', str(walk_exe)], check=True)
