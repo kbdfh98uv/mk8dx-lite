@@ -1,0 +1,37 @@
+diff --git a/src/suyu_cmd/kr_platform.h b/src/suyu_cmd/kr_platform.h
+--- a/src/suyu_cmd/kr_platform.h
++++ b/src/suyu_cmd/kr_platform.h
+@@ -118,17 +118,32 @@
+     const char* e = dlerror();
+     return e ? e : "unknown error";
+ #endif
+ }
+
+ inline void SetCurrentThreadName(const char* name) {
+ #ifdef _WIN32
++    // Thread labels are diagnostic only. Do not make this optional API an
++    // entry in the executable's mandatory import table.
++    using SetDescription = HRESULT(WINAPI*)(HANDLE, PCWSTR);
++    static const SetDescription set_description = []() -> SetDescription {
++        // On Windows 10 version 1607, only KernelBase exports the function.
++        for (const wchar_t* dll : {L"kernel32.dll", L"kernelbase.dll"}) {
++            if (const HMODULE module = ::GetModuleHandleW(dll)) {
++                if (const auto proc = ::GetProcAddress(module, "SetThreadDescription")) {
++                    return reinterpret_cast<SetDescription>(proc);
++                }
++            }
++        }
++        return nullptr;
++    }();
++    if (!set_description) return;
+     std::wstring w;
+     for (const char* c = name; *c; ++c) w.push_back(static_cast<wchar_t>(*c));
+-    ::SetThreadDescription(::GetCurrentThread(), w.c_str());
++    set_description(::GetCurrentThread(), w.c_str());
+ #else
+     pthread_setname_np(pthread_self(), name);
+ #endif
+ }
+
+ // Keep the calling thread on one CPU (a debugging/tuning aid).
+ inline void PinCurrentThreadToCpu(int cpu) {
