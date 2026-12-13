@@ -208,6 +208,7 @@ def main():
         apply('native-render-pass-formats.patch', (patches / '0114-record-render-pass-formats-only-for-validation.patch').read_text())
         apply('native-exact-image-storage-search.patch', (patches / '0115-reuse-exact-image-search-for-storage-fallback.patch').read_text())
         apply('native-allocated-descriptor-cache-key.patch', (patches / '0116-batch-allocated-descriptor-cache-key-writes.patch').read_text())
+        apply('native-borrow-snapshot-jobs.patch', (patches / '0117-borrow-already-partitioned-snapshot-jobs.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         uint_begin = uint_source.index('    static u32 UintOutputMask(')
         uint_end = uint_source.index('    ProgramEntry* GetProgram(', uint_begin)
@@ -656,6 +657,7 @@ int main(){
 #include <cstring>
 #include <mutex>
 #include <system_error>
+#include <span>
 #include <thread>
 #include <vector>
 #include <cassert>
@@ -713,17 +715,21 @@ int main() {
                     assert(out[1+j.at+i]==static_cast<u8>((j.gpu+i)*31u));
             assert(p.TakeFailures()==0);
         }
-        for (unsigned n=0;n<150;++n) {
+        for (unsigned n=0;n<180;++n) {
             size_t size=(n%3==0?4096:65536)+(n%13);
+            if (n >= 150) size = n % 2 ? 32768 : 131072;
             unsigned count=4+n%5;
             std::vector<SnapshotCopyPool::Job> jobs;
             std::vector<u8> out(size*count,0x5a);
+            if (n >= 150 && n % 2) count += 8;
+            out.resize(size*count,0x5a);
             for (unsigned j=0;j<count;++j)
-                jobs.push_back({u64(n)*100003+j*101,size*j,size});
+                jobs.push_back({u64(n)*100003+j*101,size*j,n >= 150 && n % 5 == 0 && j == 1 ? 0 : size});
             p.Run(jobs,out.data());
             for (const auto& j:jobs)
-                for (u64 i=0;i<j.bytes;++i)
-                    assert(out[j.at+i]==static_cast<u8>((j.gpu+i)*31u));
+                for (u64 i=0;i<size;++i)
+                    assert(out[j.at+i] == (i < j.bytes ? static_cast<u8>((j.gpu+i)*31u) : 0x5a));
+            if (n >= 150) std::vector<SnapshotCopyPool::Job>{}.swap(jobs); // no live worker can still read the borrowed list
             assert(p.TakeFailures()==0);
         }
     }
@@ -734,7 +740,7 @@ int main() {
         for workers in ('0','1','2','3'):
             env_snap = dict(os.environ, KARTRECOMP_SNAP_THREADS=workers, KARTRECOMP_UPLOAD_THREADS=workers)
             subprocess.run([str(root / 'snapshot_test')], env=env_snap, check=True, timeout=120)
-        print('Copy pool tests PASS (mock memory, 800 upload and 1232 snapshot batches)')
+        print('Copy pool tests PASS (mock memory, 800 upload and 1472 snapshot batches)')
         if sanitizer:
             print('Copy pool sanitizer PASS: ' + sanitizer)
             return

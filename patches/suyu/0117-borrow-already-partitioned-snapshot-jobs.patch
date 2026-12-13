@@ -1,0 +1,100 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -676,7 +676,7 @@
+         for (auto& t : workers) t.join();
+     }
+     /// Copies every job into dst and returns when all are done. Large jobs are split so the threads finish together.
+-    void Run(std::vector<Job>& jobs, u8* dst_base) {
++    void Run(const std::vector<Job>& jobs, u8* dst_base) {
+         // Skip measuring the batch when its count or worker availability already forces serial copying.
+         if (workers.empty() || jobs.size() < 4) {
+             for (const Job& j : jobs) Copy(j, dst_base);
+@@ -690,30 +690,44 @@
+         }
+         // Split jobs bigger than a share, so one 1 MB buffer does not keep a thread alone.
+         const u64 piece = std::max<u64>(64u << 10, total / ((workers.size() + 1) * 4));
++        const bool already_partitioned = std::all_of(jobs.begin(), jobs.end(), [piece](const Job& j) {
++            return j.bytes != 0 && j.bytes <= piece;
++        });
++        const auto work = PrepareJobs(jobs, split, piece, already_partitioned);
++        {
++            std::scoped_lock lock{m};
++            base = dst_base;
++            next.store(0, std::memory_order_relaxed);
++            active_jobs = work;
++            pending = work.size();
++            participants = workers.size() + 1;
++            ++generation;
++        }
++        cv.notify_all();
++        Drain();
++        std::unique_lock lock{m};
++        done_cv.wait(lock, [this] { return pending == 0 && participants == 0; });
++        active_jobs = {};
++    }
++
++    /// Ranges that could not be read since the last call (zero_fill pools).
++    u64 TakeFailures() { return failures.exchange(0, std::memory_order_relaxed); }
++
++private:
++    static std::span<const Job> PrepareJobs(std::span<const Job> jobs, std::vector<Job>& split,
++                                             u64 piece, bool already_partitioned) {
++        // The submitting caller keeps the list alive until all helpers exit.
++        // Avoid copying job metadata when none of its ranges need splitting.
++        if (already_partitioned) return jobs;
+         split.clear();
+         for (const Job& j : jobs) {
+             for (u64 off = 0; off < j.bytes; off += piece) {
+                 split.push_back({j.gpu + off, j.at + off, std::min(piece, j.bytes - off)});
+             }
+         }
+-        {
+-            std::scoped_lock lock{m};
+-            base = dst_base;
+-            next.store(0, std::memory_order_relaxed);
+-            pending = split.size();
+-            participants = workers.size() + 1;
+-            ++generation;
+-        }
+-        cv.notify_all();
+-        Drain();
+-        std::unique_lock lock{m};
+-        done_cv.wait(lock, [this] { return pending == 0 && participants == 0; });
+-    }
+-
+-    /// Ranges that could not be read since the last call (zero_fill pools).
+-    u64 TakeFailures() { return failures.exchange(0, std::memory_order_relaxed); }
+-
+-private:
++        return split;
++    }
++
+     void Copy(const Job& j, u8* dst_base) {
+         if (!zero_fill) {
+             Core::NvnHost::ReadGpuMemoryInSubmit(j.gpu, dst_base + j.at, j.bytes);
+@@ -724,13 +738,13 @@
+     }
+     void Drain() {
+         size_t finished = 0;
+-        for (size_t i = next.fetch_add(1, std::memory_order_relaxed); i < split.size();
++        for (size_t i = next.fetch_add(1, std::memory_order_relaxed); i < active_jobs.size();
+              i = next.fetch_add(1, std::memory_order_relaxed)) {
+-            Copy(split[i], base);
++            Copy(active_jobs[i], base);
+             ++finished;
+         }
+         // Every helper, even if it took no jobs, must exit this generation
+-        // before Run modifies split, base or next for the next submission.
++        // before Run changes the job view or its storage for the next submission.
+         std::scoped_lock lock{m};
+         pending -= finished;
+         --participants;
+@@ -754,6 +768,7 @@
+     std::atomic<u64> failures{0};
+     std::vector<std::thread> workers;
+     std::vector<Job> split;
++    std::span<const Job> active_jobs;
+     u8* base = nullptr;
+     std::atomic<size_t> next{0};
+     size_t pending = 0;
