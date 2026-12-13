@@ -214,7 +214,11 @@ def main():
         apply('native-reserve-buffer-records.patch', (patches / '0120-reserve-only-buffer-descriptor-records.patch').read_text())
         apply('native-prefetch-live-records.patch',
               (patches / '0121-construct-prefetched-textures-only-when-ready.patch').read_text())
+        apply('native-log-texture-deferrals.patch',
+              (patches / '0122-log-prefetch-deferrals-and-skipped-draws.patch').read_text())
         uint_source = (root / RENDERER).read_text()
+        assert 'texture_prefetch_deferred_bursts,texture_deferred_skipped_draws' in uint_source
+        assert 'textures_deferred_frames, skip_deferred);' in uint_source
         # Reuse the mixed-descriptor fixture with the final layout builder and
         # exact draw-side reserve. The older fixture above still tests patch 0107.
         append_begin = uint_source.index('    static void AppendProgramBindings(')

@@ -263,8 +263,13 @@ def present_stats(path, first, last, *, clock=False, inside_markers=False, clock
         reader = csv.DictReader(f)
         columns = reader.fieldnames or ()
         tracks_texture_batch = 'texture_batch_mib' in columns
-        counters = {key: None for key in ('texture_batch_splits', 'texture_batch_oversized') if key in columns}
-        if counters and not tracks_texture_batch:
+        batch_counters = ('texture_batch_splits', 'texture_batch_oversized')
+        deferral_counters = ('texture_prefetch_deferred_bursts', 'texture_deferred_skipped_draws')
+        tracks_deferrals = any(key in columns for key in deferral_counters)
+        if tracks_deferrals and not all(key in columns for key in deferral_counters):
+            raise ValueError(f'{path}: incomplete texture deferral columns')
+        counters = {key: None for key in batch_counters + deferral_counters if key in columns}
+        if any(key in counters for key in batch_counters) and not tracks_texture_batch:
             raise ValueError(f'{path}: texture batch counters require texture_batch_mib')
         for row in reader:
             frame = int(row['frame'])
@@ -285,17 +290,17 @@ def present_stats(path, first, last, *, clock=False, inside_markers=False, clock
                     texture_batch_mib = batch
                 elif batch != texture_batch_mib:
                     raise ValueError(f'{path}: texture_batch_mib changed during the selected range')
-                for key, span in counters.items():
-                    value = present_counter(row, key, path)
-                    if not batch and value:
-                        raise ValueError(f'{path}: {key} must be zero with the texture target off')
-                    if span is None:
-                        counters[key] = (value, value)
-                    else:
-                        start, previous = span
-                        if value < previous:
-                            raise ValueError(f'{path}: {key} reset during the selected range')
-                        counters[key] = (start, value)
+            for key, span in counters.items():
+                value = present_counter(row, key, path)
+                if texture_batch_mib == 0 and key in batch_counters and value:
+                    raise ValueError(f'{path}: {key} must be zero with the texture target off')
+                if span is None:
+                    counters[key] = (value, value)
+                else:
+                    start, previous = span
+                    if value < previous:
+                        raise ValueError(f'{path}: {key} reset during the selected range')
+                    counters[key] = (start, value)
             if clock or clock_stamps is not None:
                 stamp = int(row.get('monotonic_ns') or '0')
                 frame_pid = int(row.get('pid') or '0')
@@ -328,9 +333,16 @@ def present_stats(path, first, last, *, clock=False, inside_markers=False, clock
                   additional_ring_overflows=overflow_end - overflow_start)
     if tracks_texture_batch:
         result['texture_batch_mib'] = texture_batch_mib
-    if counters:
-        result['texture_batch_activity'] = {key.removeprefix('texture_batch_'):
-            dict(at_first_frame=start, additional=end-start) for key, (start, end) in counters.items()}
+    def counter_delta(key):
+        start, end = counters[key]
+        return dict(at_first_frame=start, additional=end-start)
+
+    if any(key in counters for key in batch_counters):
+        result['texture_batch_activity'] = {key.removeprefix('texture_batch_'): counter_delta(key)
+                                            for key in batch_counters if key in counters}
+    if tracks_deferrals:
+        result['texture_deferral'] = {label: counter_delta(key)
+                                     for label, key in zip(('prefetch_bursts', 'skipped_draws'), deferral_counters)}
     if inside_markers:
         result.update(selected_frame_count=last - first + 1, interval_scope='between_selected_markers')
     if clock:
@@ -901,6 +913,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                                 pacing_interval_count=run['present']['frames'],
                                 texture_batch_mib=run['present'].get('texture_batch_mib'),
                                 texture_batch_activity=run['present'].get('texture_batch_activity'),
+                                texture_deferral=run['present'].get('texture_deferral'),
                                 resource_window_s=run['resource_window_s'],
                                 resource_samples=run['resources']['samples'],
                                 boundary_samples_skipped=run['resources']['boundary_samples_skipped'],

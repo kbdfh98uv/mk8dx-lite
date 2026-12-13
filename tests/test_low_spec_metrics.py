@@ -760,6 +760,58 @@ class MetricsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'counters require texture_batch_mib'):
                 metrics.present_stats(path, 10, 10)
 
+    def test_texture_deferral_deltas_include_target_off_and_reject_bad_counters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'present.csv'
+            basic = ('frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows,'
+                     'texture_batch_mib,texture_batch_splits,texture_batch_oversized')
+            fields = ',texture_prefetch_deferred_bursts,texture_deferred_skipped_draws'
+            head = basic + fields + '\n'
+            rows = ['9,16,2,64,0,0,0,0,1,1', '10,16,2,64,0,0,0,0,2,4',
+                    '11,16,2,64,0,0,0,0,2,5', '12,16,2,64,0,0,0,0,3,8']
+            path.write_text(head + '\n'.join(rows) + '\n')
+            report = metrics.present_stats(path, 10, 12)
+            self.assertEqual(report['texture_deferral'], dict(
+                prefetch_bursts=dict(at_first_frame=2, additional=1),
+                skipped_draws=dict(at_first_frame=4, additional=4)))
+            self.assertEqual(report['texture_batch_activity']['splits']['additional'], 0)
+            self.assertEqual(metrics.present_stats(path, 10, 10)['texture_deferral']['skipped_draws'],
+                             dict(at_first_frame=4, additional=0))
+            for values, error in (('1,8', 'deferred_bursts reset'),
+                                  ('3,2', 'skipped_draws reset'),
+                                  ('3,-1', 'invalid texture_deferred_skipped_draws'),
+                                  ('3,', 'invalid texture_deferred_skipped_draws')):
+                path.write_text(head + '\n'.join(rows[:-1] + ['12,16,2,64,0,0,0,0,' + values]) + '\n')
+                with self.subTest(values=values), self.assertRaisesRegex(ValueError, error):
+                    metrics.present_stats(path, 10, 12)
+            path.write_text(basic + fields.rsplit(',', 1)[0] + '\n10,16,2,64,0,0,0,0,2\n')
+            with self.assertRaisesRegex(ValueError, 'incomplete texture deferral columns'):
+                metrics.present_stats(path, 10, 10)
+
+    def test_compare_timeline_keeps_texture_deferrals_as_per_run_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pairs = [self.matched_capture(root, i, fast=i >= 3) for i in range(6)]
+            for i, (present, _) in enumerate(pairs):
+                self.record_texture_batch(present, 0 if i < 3 else 32)
+                if i == 5:
+                    continue  # Older logs are unknown, not an observed zero.
+                header, *rows = present.read_text().splitlines()
+                lines = [header + ',texture_prefetch_deferred_bursts,texture_deferred_skipped_draws']
+                lines.extend(f'{row},{int(n >= 20)+int(n >= 40)},{i+n//20}'
+                             for n, row in enumerate(rows))
+                present.write_text('\n'.join(lines) + '\n')
+            report = metrics.compare_timeline(pairs[:3], pairs[3:], 30, 130, .75, texture_batch_mib=32)
+            left, right = report['runs']['baseline'], report['runs']['candidate']
+            self.assertEqual(left[0]['texture_deferral'], dict(
+                prefetch_bursts=dict(at_first_frame=1, additional=1),
+                skipped_draws=dict(at_first_frame=1, additional=5)))
+            self.assertEqual(right[0]['texture_deferral']['skipped_draws'],
+                             dict(at_first_frame=4, additional=5))
+            self.assertIsNone(right[2]['texture_deferral'])
+            self.assertNotIn('texture_deferral', report['resources'])
+            self.assertNotIn('texture_deferral', report['pacing']['metrics'])
+
     def test_compare_timeline_windows_refuses_one_session_copied_with_new_bounds(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

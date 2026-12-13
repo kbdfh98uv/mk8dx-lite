@@ -240,6 +240,16 @@ come from menus or a previous race. If both counters stay at zero, the setting
 didn't alter batching in that window. These are counts of decisions, not bytes,
 visible texture readiness or performance measurements. Older CSVs remain usable
 and report unknown activity rather than zero.
+
+New CSVs also report `texture_deferral`: `prefetch_bursts` counts prefetch
+bursts that postponed work at the wall-clock budget, and `skipped_draws`
+counts draws omitted because a deferred texture was needed. Both counters
+can increase with the memory target off. Compare the increase in the same
+race segment across runs; earlier events are reported separately. These are
+renderer events, not unique textures, dropped display frames, or proof of
+when a texture became visible. Confirm any visible changes in the race.
+Old CSVs without these counters report unknown deferral in the A/B output.
+
 Check peak PSS during course
 entry, the first seconds of frame pacing, and any change in when textures
 appear. The time budget is checked between batches, so smaller batches can
