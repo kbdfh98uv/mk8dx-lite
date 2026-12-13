@@ -224,6 +224,8 @@ def main():
               (patches / '0126-skip-redundant-zero-texture-hashing.patch').read_text())
         apply('native-inline-texture-prefetch-list.patch',
               (patches / '0127-keep-short-texture-prefetch-lists-inline.patch').read_text())
+        apply('native-texture-batch-boundary-cost.patch',
+              (patches / '0128-reuse-texture-batch-boundary-estimates.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         assert 'texture_prefetch_deferred_bursts,texture_deferred_skipped_draws' in uint_source
         assert 'textures_deferred_frames, skip_deferred);' in uint_source

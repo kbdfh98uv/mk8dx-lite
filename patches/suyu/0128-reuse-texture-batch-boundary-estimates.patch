@@ -1,0 +1,36 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4518,6 +4518,7 @@
+         double decode_ms = 0, create_ms = 0;
+         u64 decoded_bytes = 0;
+         const u64 batch_bytes = static_cast<u64>(TextureBatchMiB()) << 20;
++        u64 next_batch_first_cost = 0; // actual estimates are always positive
+         // Keep bounded heap storage, but construct a record only when it's
+         // populated. Destroy each payload and its copy metadata after upload.
+         auto decoded = std::make_unique_for_overwrite<std::optional<DecodedTexture>[]>(
+@@ -4526,13 +4527,20 @@
+             const size_t max_end = std::min(jobs.size(), done + chunk);
+             size_t end = max_end;
+             if (batch_bytes) {
+-                end = done;
+-                u64 used = 0;
++                // The first job must progress, even when it alone exceeds
++                // the target. A prior split may already have estimated it.
++                u64 used = std::exchange(next_batch_first_cost, 0);
++                if (!used) used = EstimatePrefetchBytes(jobs[done].second);
++                end = done + 1;
+                 while (end < max_end) {
+                     const u64 cost = EstimatePrefetchBytes(jobs[end].second);
+-                    if (end != done && (used > batch_bytes || cost > batch_bytes - used)) break;
++                    if (used > batch_bytes || cost > batch_bytes - used) {
++                        // jobs is immutable until this prefetch walk returns.
++                        next_batch_first_cost = cost;
++                        break;
++                    }
+                     used += cost;
+-                    ++end; // even a texture larger than the target must progress
++                    ++end;
+                 }
+                 // Counts only decisions made by the memory target, not the
+                 // worker/count limits or the separate wall-clock budget.

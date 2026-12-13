@@ -27,6 +27,7 @@ bool IsPixelFormatASTC(int f) { return f==2; }
 namespace VideoCommon {
 enum class ImageType { Linear, e2D, e1D, Buffer };
 struct ImageInfo {
+    static inline unsigned estimates = 0;
     int format;
     ImageType type;
     u64 guest;
@@ -35,7 +36,7 @@ struct ImageInfo {
     u32 num_samples{1};
     explicit ImageInfo(const Tegra::Texture::TICEntry& t)
         : format(t.format), type(t.pitch ? ImageType::Linear : ImageType::e2D),
-          guest(t.guest), pitch(t.pitch), size{t.height} {}
+          guest(t.guest), pitch(t.pitch), size{t.height} { ++estimates; }
 };
 u64 CalculateGuestSizeInBytes(const ImageInfo& info) { return info.guest; } }
 namespace fmt {template<class... A> void print(A&&...) {}}
@@ -148,6 +149,42 @@ int main(){
             b.PrefetchTextures({});
             assert(b.deferred_keys.capacity() == 0);
         }
+    }
+    for (unsigned sample = 0; sample < 128; ++sample) {
+        const size_t chunk = Backend::BoundedMemorySetting(
+            std::getenv("KARTRECOMP_NATIVE_TEX_BATCH"), 16, 16);
+        const u64 cap = expected_mib * mib;
+        Backend b;
+        std::vector<PrefetchTextureJob> jobs;
+        for (u64 i = 1; i <= 49; ++i) {
+            const int format = (sample + i) % 7 == 0 ? 2 : 1;
+            const u64 guest = (((sample + 1) * (i + 7)) % 59) * (mib / 4);
+            jobs.push_back({i, {i, format, guest}});
+        }
+        u64 splits = 0, oversized = 0;
+        if (cap) {
+            for (size_t done = 0; done < jobs.size();) {
+                const size_t max_end = std::min(jobs.size(), done + chunk);
+                size_t end = done;
+                u64 used = 0;
+                while (end < max_end) {
+                    const u64 cost = Backend::EstimatePrefetchBytes(jobs[end].second);
+                    if (end != done && (used > cap || cost > cap - used)) break;
+                    used += cost;
+                    ++end;
+                }
+                splits += end < max_end;
+                oversized += used > cap;
+                done = end;
+            }
+        }
+        VideoCommon::ImageInfo::estimates = 0;
+        b.PrefetchTextures(jobs);
+        assert(b.order.size() == jobs.size());
+        for (size_t i = 0; i < jobs.size(); ++i) assert(b.order[i] == jobs[i].first);
+        assert(b.low_spec_texture_batch_splits == splits);
+        assert(b.low_spec_texture_batch_oversized == oversized);
+        assert(VideoCommon::ImageInfo::estimates == (cap ? jobs.size() : 0));
     }
     if (std::getenv("KARTRECOMP_TEST_BATCH_RSS")) {
         Backend b;b.stress=true;b.scenario=2;b.pre_threads.emplace_back();
