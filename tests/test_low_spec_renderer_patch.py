@@ -216,6 +216,7 @@ def main():
               (patches / '0121-construct-prefetched-textures-only-when-ready.patch').read_text())
         apply('native-log-texture-deferrals.patch',
               (patches / '0122-log-prefetch-deferrals-and-skipped-draws.patch').read_text())
+        apply('native-prebuild-shader-stage-views.patch', (patches / '0123-borrow-prebuild-shader-stage-views.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         assert 'texture_prefetch_deferred_bursts,texture_deferred_skipped_draws' in uint_source
         assert 'textures_deferred_frames, skip_deferred);' in uint_source
@@ -587,11 +588,14 @@ int main(){
         bitmap_begin = source.index('    class TextureIdSet {')
         bitmap_end = source.index('    // Small bursts stay on the stack', bitmap_begin)
         prefetch_key_end = source.index('    /// Translates the frame', bitmap_end)
-        scan_begin = source.index('    void PrebuildPrograms(')
-        scan_end = source.index('    /// Compiles the frame', scan_begin)
+        scan_begin = uint_source.index('    void PrebuildPrograms(')
+        scan_end = uint_source.index('    /// Compiles the frame', scan_begin)
+        comparator_begin = uint_source.index('    struct ProgramStagesLess {')
+        comparator_end = uint_source.index('    using TextureTable =', comparator_begin)
         scan_fixture = (ROOT / 'tests/program_scan_fixture.cpp').read_text()
+        scan_fixture = scan_fixture.replace('/* EXACT_STAGE_COMPARE */', uint_source[comparator_begin:comparator_end])
         scan_fixture = scan_fixture.replace('/* EXACT_ID_SET */', source[bitmap_begin:prefetch_key_end])
-        scan_fixture = scan_fixture.replace('/* EXACT_PROGRAM_SCAN */', source[scan_begin:scan_end])
+        scan_fixture = scan_fixture.replace('/* EXACT_PROGRAM_SCAN */', uint_source[scan_begin:scan_end])
         scan_test = root / 'program_scan.cpp'
         scan_test.write_text(scan_fixture)
         scan_exe = root / 'program_scan'

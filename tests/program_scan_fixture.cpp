@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <thread>
 #include <unordered_set>
 #include <utility>
@@ -28,7 +29,7 @@ struct Command {
     u32 stage{}, index{};
     u64 handle{};
     std::vector<u64> stages;
-    const auto& Shaders() const { return stages; }
+    std::span<const u64> Shaders() const { return stages; }
 };
 struct FrameCommand { const Command* cmd; };
 struct Frame { std::vector<FrameCommand> commands; };
@@ -47,20 +48,21 @@ void RunJobs(size_t count, u32, F fn) {
 }
 }
 struct Renderer {
+/* EXACT_STAGE_COMPARE */
     using TextureTable = std::array<std::array<u64, 32>, 6>;
     struct ProgramEntry {
         bool speculative = false, ok = true;
         u64 handle = 0;
     };
     Profile prof;
-    std::map<std::vector<u64>, ProgramEntry> programs;
+    std::map<std::vector<u64>, ProgramEntry, ProgramStagesLess> programs;
     ProgramEntry* last_program = nullptr;
     int speculation_misses = 0, program_failures = 0;
     size_t speculation_checks = 0, destroys = 0;
     std::vector<std::pair<u64, u64>> builds;
     std::vector<TextureTable> build_tables;
     std::vector<u32> prefetched;
-    bool SpeculationHolds(const ProgramEntry& e, const std::vector<u64>&, const TextureTable& textures) {
+    bool SpeculationHolds(const ProgramEntry& e, std::span<const u64>, const TextureTable& textures) {
         ++speculation_checks;
         return e.handle == textures[0][0];
     }
@@ -136,6 +138,48 @@ int main() {
         aliases.PrebuildPrograms(MakeFrame(work));
         if (prefetch) assert(aliases.prefetched == expected);
         else assert(aliases.prefetched.empty());
+    }
+
+    // Lexicographic lookup must distinguish prefixes, order, and high bits.
+    {
+        using Key = std::vector<u64>;
+        const std::array<Key, 10> keys{{
+            {}, {0}, {0, 0}, {0, 1}, {1}, {1, 0}, {1, 0, 0},
+            {1, UINT64_MAX}, {u64{1} << 63}, {UINT64_MAX},
+        }};
+        Renderer::ProgramStagesLess less;
+        Renderer warm;
+        for (size_t i = 0; i < keys.size(); ++i) {
+            warm.programs.emplace(keys[i], Renderer::ProgramEntry{false, true, i});
+            for (const auto& other : keys) {
+                assert(less(std::span{keys[i]}, other) == (keys[i] < other));
+                assert(less(keys[i], std::span{other}) == (keys[i] < other));
+            }
+        }
+        for (size_t i = 0; i < keys.size(); ++i) {
+            assert(warm.programs.find(std::span{keys[i]})->second.handle == i);
+        }
+        assert(warm.programs.find(std::span<const u64>{std::array<u64, 2>{1, 2}}) == warm.programs.end());
+
+        if (parallel) {
+            Renderer cold;
+            {
+                const std::vector<Command> work{
+                    {Op::BindProgram, 0, 0, 0, {1, 0}}, draw,
+                    Bind(1), draw,
+                    {Op::BindProgram, 0, 0, 0, {1, 0}}, draw,
+                    {Op::BindProgram, 0, 0, 0, {1, 0, 0}}, draw,
+                    Bind(900, 0x20), draw, // compute bind must not replace graphics stages
+                    Bind(UINT64_MAX), draw,
+                };
+                cold.PrebuildPrograms(MakeFrame(work));
+            }
+            // The input commands are gone: the queued nodes own their keys.
+            assert(cold.builds.size() == 4 && cold.programs.size() == 4);
+            for (size_t i : {4u, 5u, 6u, 9u}) {
+                assert(cold.programs.find(std::span{keys[i]}) != cold.programs.end());
+            }
+        }
     }
 
     // One miss is still left to the immediate draw, not a worker.

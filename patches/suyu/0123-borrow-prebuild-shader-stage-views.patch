@@ -1,0 +1,78 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3885,6 +3885,16 @@
+         return prefix[1];
+     }
+
++    struct ProgramStagesLess {
++        using is_transparent = void;
++        bool operator()(const std::vector<u64>& a, const std::vector<u64>& b) const {
++            return a < b;
++        }
++        bool operator()(std::span<const u64> a, std::span<const u64> b) const {
++            return std::lexicographical_compare_three_way(a.begin(), a.end(), b.begin(), b.end()) < 0;
++        }
++    };
++
+     using TextureTable = std::array<std::array<u64, 32>, 6>;
+
+     static void ProgramKeyInto(std::vector<u64>& key, const std::vector<u64>& stages, u32 uint_mask) {
+@@ -3954,7 +3964,7 @@
+     /// A speculative program is right when its code is still the code it was
+     /// translated from, and every texture slot its translation asked about still
+     /// reads as 2D with the real bindings.
+-    static bool SpeculationHolds(const ProgramEntry& e, const std::vector<u64>& datas, const TextureTable& textures) {
++    static bool SpeculationHolds(const ProgramEntry& e, std::span<const u64> datas, const TextureTable& textures) {
+         // Programs are translated when the game sets their shaders, which can be before the code is in memory. The GP trophy
+         // ceremony's fragment shader was read while its memory still held something else, translated as a vertex shader, and
+         // the program reached the NVIDIA driver with two vertex stages, which crashed it.
+@@ -3992,7 +4002,7 @@
+     }
+
+     /// Hash of the first 1 KB of each stage's code (enough to tell programs apart).
+-    static u64 CodeHash(const std::vector<u64>& datas, const Core::NvnHost::GpuReader* memory = nullptr) {
++    static u64 CodeHash(std::span<const u64> datas, const Core::NvnHost::GpuReader* memory = nullptr) {
+         u64 h = 0;
+         std::array<u8, 0x400> code{};
+         for (const u64 data : datas) {
+@@ -4134,7 +4144,8 @@
+     /// with the texture handles bound at its first draw, as GetProgram would.
+     void PrebuildPrograms(const Frame& frame) {
+         TextureTable textures{};
+-        std::vector<u64> bound;
++        // Frame::lists keeps the immutable command payload alive through this walk.
++        std::span<const u64> bound;
+         // The first draw either settles speculation or queues a snapshot.
+         // Entries aren't published until after the walk, so subsequent
+         // draws with the same binding don't need another program lookup.
+@@ -4160,7 +4171,7 @@
+             switch (c.op) {
+             case Op::BindProgram:
+                 if (!(c.stage == 0x20 && c.Shaders().size() == 1)) {
+-                    bound.assign(c.Shaders().begin(), c.Shaders().end());
++                    bound = c.Shaders();
+                     program_checked = false;
+                 }
+                 break;
+@@ -4186,7 +4197,10 @@
+                     }
+                 }
+                 if (no_parallel || it != programs.end()) break;
+-                if (const auto [key, fresh] = queued.try_emplace(bound); fresh) {
++                auto key = queued.lower_bound(bound);
++                if (key == queued.end() || ProgramStagesLess{}(bound, key->first)) {
++                    // Only a new job owns a copy; duplicates and hits borrow the command span.
++                    key = queued.try_emplace(key, std::vector<u64>(bound.begin(), bound.end()));
+                     // A burst often compiles several programs under the
+                     // same texture bindings. Compare only on a new job,
+                     // not on every binding change in a warm frame.
+@@ -12138,7 +12152,7 @@
+     VkImageView dummy_depth_array_view = VK_NULL_HANDLE;
+     std::vector<std::pair<VkImage, u32>> dummy_layers;
+     bool dummies_cleared = false;
+-    std::map<std::vector<u64>, ProgramEntry> programs;
++    std::map<std::vector<u64>, ProgramEntry, ProgramStagesLess> programs;
+     std::unordered_map<u64, SampledTexture> sampled;
+     ProgramEntry* last_program = nullptr; ///< GetProgram's last answer (see there)
+     u32 last_program_mask = 0;
