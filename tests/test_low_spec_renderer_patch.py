@@ -212,6 +212,8 @@ def main():
         apply('native-prefetch-key-membership.patch', (patches / '0118-use-inline-and-dense-texture-prefetch-membership.patch').read_text())
         apply('native-init-live-image-barriers.patch', (patches / '0119-initialize-only-live-image-barriers.patch').read_text())
         apply('native-reserve-buffer-records.patch', (patches / '0120-reserve-only-buffer-descriptor-records.patch').read_text())
+        apply('native-prefetch-live-records.patch',
+              (patches / '0121-construct-prefetched-textures-only-when-ready.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         # Reuse the mixed-descriptor fixture with the final layout builder and
         # exact draw-side reserve. The older fixture above still tests patch 0107.
@@ -621,11 +623,11 @@ int main(){
         assert source.count('std::getenv("KARTRECOMP_NATIVE_TEX_BATCH_MIB")') == 1
         assert 'monotonic_ns,pid,texture_batch_mib,texture_batch_splits,texture_batch_oversized' in source
         assert 'monotonic_ns, pid, TextureBatchMiB(),' in source
-        start_prefetch = source.index('    static u32 TextureBatchMiB(')
-        end_prefetch = source.index('    /// Recorder:', start_prefetch)
+        start_prefetch = uint_source.index('    static u32 TextureBatchMiB(')
+        end_prefetch = uint_source.index('    /// Recorder:', start_prefetch)
         prefetch_test = root / 'prefetch_batch.cpp'
         prefetch_test.write_text((ROOT / 'tests/prefetch_batch_fixture.cpp').read_text().replace(
-            '/* PATCHED_PREFETCH */', source[start_prefetch:end_prefetch]))
+            '/* PATCHED_PREFETCH */', uint_source[start_prefetch:end_prefetch]))
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-pthread',
                         '-Wall', '-Wextra', '-Werror', '-I', str(root), str(prefetch_test),
                         '-o', str(root / 'prefetch_batch_test')], check=True)

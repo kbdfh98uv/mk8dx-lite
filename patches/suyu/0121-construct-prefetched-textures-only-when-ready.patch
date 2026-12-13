@@ -1,0 +1,102 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4462,11 +4462,10 @@
+         double decode_ms = 0, create_ms = 0;
+         u64 decoded_bytes = 0;
+         const u64 batch_bytes = static_cast<u64>(TextureBatchMiB()) << 20;
+-        // Reuse bounded batch metadata across chunks; decoded payloads are still
+-        // released immediately after each CreateTexture below.
+-        std::vector<DecodedTexture> decoded;
+-        decoded.reserve(std::min(chunk, jobs.size()));
+-        std::array<char, 16> have{}; // batch_limit is bounded to [1,16]
++        // Keep bounded heap storage, but construct a record only when it's
++        // populated. Destroy each payload and its copy metadata after upload.
++        auto decoded = std::make_unique_for_overwrite<std::optional<DecodedTexture>[]>(
++            std::min(chunk, jobs.size()));
+         while (done < jobs.size()) {
+             const size_t max_end = std::min(jobs.size(), done + chunk);
+             size_t end = max_end;
+@@ -4485,32 +4484,32 @@
+                 low_spec_texture_batch_oversized += used > batch_bytes;
+             }
+             const auto t0 = std::chrono::steady_clock::now();
+-            decoded.resize(end - done);
+             // With no background workers there is nothing to take from the
+             // predecode cache. Skip the lock and probe for each texture.
+             if (pre_threads.empty()) {
+                 LowSpec::RunJobs(end - done, count, [&](size_t i) {
+-                    decoded[i] = DecodeTexture(jobs[done + i].second);
++                    decoded[i].emplace(DecodeTexture(jobs[done + i].second));
+                 });
+             } else {
+                 size_t missing = 0;
+                 for (size_t i = done; i < end; ++i) {
+-                    have[i - done] = TakePredecoded(jobs[i].first, jobs[i].second, decoded[i - done]) ? 1 : 0;
+-                    taken += have[i - done];
+-                    missing += !have[i - done];
++                    const bool hit = TakePredecoded(jobs[i].first, jobs[i].second, decoded[i - done]);
++                    taken += hit;
++                    missing += !hit;
+                 }
+                 if (missing) {
+                     LowSpec::RunJobs(end - done, std::min<size_t>(count, missing), [&](size_t i) {
+-                        if (!have[i]) decoded[i] = DecodeTexture(jobs[done + i].second);
++                        if (!decoded[i]) decoded[i].emplace(DecodeTexture(jobs[done + i].second));
+                     });
+                 }
+             }
+             const auto t1 = std::chrono::steady_clock::now();
+             for (size_t i = done; i < end; ++i) {
+-                decoded_bytes += decoded[i - done].output.size();
+-                const auto status_before = decoded[i - done].status;
+-                const auto info_before = decoded[i - done].info;
+-                SampledTexture tex = CreateTexture(jobs[i].second, decoded[i - done]);
++                auto& entry = decoded[i - done];
++                decoded_bytes += entry->output.size();
++                const auto status_before = entry->status;
++                const auto info_before = entry->info;
++                SampledTexture tex = CreateTexture(jobs[i].second, *entry);
+                 {
+                     static const bool face_trace = [] { const char* v = std::getenv("KARTRECOMP_FACE_TRACE"); return v && *v == '1'; }();
+                     static int pf_lines = 0;
+@@ -4518,7 +4517,7 @@
+                         fmt::print(stderr, "face-trace frame {} prefetch failed: status {} pixel format {} -> vk {} {}x{} levels {}\n", frames, static_cast<int>(status_before),
+                                    static_cast<int>(info_before.format), static_cast<int>(tex.format), info_before.size.width, info_before.size.height, info_before.resources.levels);
+                 }
+-                decoded[i - done] = {}; // release the CPU copy early
++                entry.reset(); // also releases any payload left by a failed upload
+                 if (tex.ok || tex.format == VK_FORMAT_UNDEFINED) {
+                     sampled.emplace(jobs[i].first, std::move(tex));
+                 }
+@@ -7094,9 +7093,9 @@
+     }
+
+     SampledTexture UploadTextureInner(const Tegra::Texture::TICEntry& tic) {
+-        DecodedTexture d;
+-        if (pre_threads.empty() || !TakePredecoded(TicKey(tic), tic, d)) d = DecodeTexture(tic);
+-        return CreateTexture(tic, d);
++        std::optional<DecodedTexture> d;
++        if (pre_threads.empty() || !TakePredecoded(TicKey(tic), tic, d)) d.emplace(DecodeTexture(tic));
++        return CreateTexture(tic, *d);
+     }
+
+     // ------------------------------------------------------------------------------ background texture pre-decoding
+@@ -7118,7 +7117,7 @@
+         return any ? (h | 1) : 0; // 0 = nothing there yet
+     }
+
+-    bool TakePredecoded(u64 key, const Tegra::Texture::TICEntry& tic, DecodedTexture& out) {
++    bool TakePredecoded(u64 key, const Tegra::Texture::TICEntry& tic, std::optional<DecodedTexture>& out) {
+         std::unique_lock lock{pre_lock};
+         const auto it = predecoded.find(key);
+         if (it == predecoded.end()) return false;
+@@ -7127,7 +7126,7 @@
+         predecoded_bytes -= entry.tex.output.capacity();
+         lock.unlock();
+         if (SampleGuest(tic, entry.tex.guest_size) != entry.sample) return false; // changed since: decode again
+-        out = std::move(entry.tex);
++        out.emplace(std::move(entry.tex));
+         ++predecode_hits;
+         return true;
+     }

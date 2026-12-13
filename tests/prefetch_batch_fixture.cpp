@@ -8,6 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <memory>
+#include <optional>
+#include <utility>
 #include <thread>
 #include <set>
 #include <vector>
@@ -40,7 +43,21 @@ template<class... A> void Log(A&&...) {}
 constexpr int VK_FORMAT_UNDEFINED=0;
 int MapPixelFormat(int f) { return f ? f : VK_FORMAT_UNDEFINED; }
 struct DecodedTexture {
+    static inline std::atomic<unsigned> defaults{0};
+    DecodedTexture() { ++defaults; }
+    explicit DecodedTexture(size_t size, unsigned char value) : output(size, value) {}
+    DecodedTexture(DecodedTexture&& other) noexcept
+        : output(std::move(other.output)), live(std::exchange(other.live, nullptr)), active(other.active),
+          status(other.status), info(other.info) {}
+    ~DecodedTexture() {
+        if (live) {
+            live->fetch_sub(output.size());
+            active->store(false);
+        }
+    }
     std::vector<unsigned char> output;
+    std::atomic<u64>* live = nullptr;
+    std::atomic<bool>* active = nullptr;
     int status=0;
     struct { int format=1; struct {unsigned width=16,height=16;} size; struct {int levels=1;} resources; } info;
 };
@@ -52,12 +69,16 @@ struct Backend {
     std::map<u64,SampledTexture> sampled;
     std::vector<u64> order;
     std::array<std::atomic<unsigned>,256> decoded{};
+    std::array<std::atomic<bool>,256> payload_active{};
     unsigned frames=0,textures_deferred_frames=0;
     int scenario=0;
     bool stress=false;
     u64 low_spec_texture_batch_splits=0, low_spec_texture_batch_oversized=0;
     std::atomic<u64> live_bytes{0}, high_water{0};
-    void Count(const DecodedTexture& d) {
+    void Count(DecodedTexture& d, u64 id) {
+        d.live = &live_bytes;
+        d.active = &payload_active[id];
+        assert(!d.active->exchange(true));
         const u64 live=live_bytes.fetch_add(d.output.size())+d.output.size();
         u64 peak=high_water.load();
         while (peak<live && !high_water.compare_exchange_weak(peak,live)) {}
@@ -68,20 +89,26 @@ struct Backend {
     }
     size_t PayloadBytes(const Tegra::Texture::TICEntry& t) const { return stress ? t.guest : 257; }
     bool Hit(u64 id) const {return scenario==1 || (scenario==2 && id%3==0);}
-    bool TakePredecoded(u64 key,const Tegra::Texture::TICEntry& tic,DecodedTexture& out) {
+    bool TakePredecoded(u64 key,const Tegra::Texture::TICEntry& tic,std::optional<DecodedTexture>& out) {
         ++cache_probes;
-        assert(key==tic.id && out.output.empty());
-        if(!Hit(key))return false;
-        out.output.assign(PayloadBytes(tic),static_cast<unsigned char>(key)); Count(out); return true;
+        assert(key==tic.id && !out);
+        if (!Hit(key)) return false;
+        DecodedTexture from_cache(PayloadBytes(tic), static_cast<unsigned char>(key));
+        Count(from_cache, tic.id);
+        out.emplace(std::move(from_cache));
+        return true;
     }
     DecodedTexture DecodeTexture(const Tegra::Texture::TICEntry& tic) {
         assert(!Hit(tic.id)); ++decoded[tic.id];
-        DecodedTexture d; d.output.assign(PayloadBytes(tic),static_cast<unsigned char>(tic.id)); Count(d); return d;
+        DecodedTexture d; d.output.assign(PayloadBytes(tic),static_cast<unsigned char>(tic.id)); Count(d, tic.id); return d;
     }
     SampledTexture CreateTexture(const Tegra::Texture::TICEntry& tic,DecodedTexture& d) {
         assert(d.output.size()==PayloadBytes(tic));
         for(auto v:d.output)assert(v==static_cast<unsigned char>(tic.id));
-        live_bytes.fetch_sub(d.output.size());
+        // Even mock failures keep the CPU copy until the caller destroys it.
+        // The next upload must observe the previous payload already released.
+        assert(payload_active[tic.id]);
+        if (!order.empty() && order.back() != tic.id) assert(!payload_active[order.back()]);
         order.push_back(tic.id);return {tic.id%5!=0,tic.id%5==0?VK_FORMAT_UNDEFINED:1};
     }
 /* PATCHED_PREFETCH */
@@ -138,6 +165,7 @@ int main(){
         Backend bounded;
         for (auto& job : jobs) job.second.guest=3*mib;
         bounded.PrefetchTextures(jobs);
+        bounded.order.clear();
         bounded.PrefetchTextures(jobs);
         assert(bounded.low_spec_texture_batch_splits==(expected_mib?6u:0u));
         assert(bounded.low_spec_texture_batch_oversized==0);
@@ -149,7 +177,11 @@ int main(){
         if (mode) b.pre_threads.emplace_back();
         std::vector<std::pair<u64,Tegra::Texture::TICEntry>> jobs;
         for(u64 i=1;i<=n;++i)jobs.push_back({i,{i}});
+        const unsigned defaults_before = DecodedTexture::defaults.load();
         b.PrefetchTextures(jobs);
+        const unsigned misses = mode == 1 ? 0u : mode == 2 ? n - n / 3 : n;
+        assert(DecodedTexture::defaults.load() - defaults_before == misses);
+        assert(b.live_bytes == 0);
         assert(b.order.size()==n&&b.sampled.size()==n&&b.deferred_keys.empty());
         assert(b.cache_probes == (mode ? n : 0));
         for(u64 i=1;i<=n;++i){assert(b.order[i-1]==i);assert(b.decoded[i]==(b.Hit(i)?0u:1u));}
