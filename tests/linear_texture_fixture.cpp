@@ -89,11 +89,11 @@ int main() {
                         const u32 rows = format ? (height+3)/4 : height;
                         const u32 row_bytes = blocks * (format ? 16 : 4);
                         const u32 pitch = row_bytes + padding;
-                        DecodedTexture in{};
-                        in.info = {format, {width,height}, pitch};
+                        DecodedTexture out{};
+                        out.info = {format, {width,height}, pitch};
                         hole = cut;
                         const auto before = reads;
-                        auto out = decoder.DecodeLinearTexture({}, std::move(in));
+                        decoder.DecodeLinearTexture({}, out);
                         assert(reads == before + 1);
                         assert(out.status == DecodedTexture::Status::Ok);
                         assert(out.guest_size == pitch*rows && out.host_size == row_bytes*rows);
@@ -113,11 +113,19 @@ int main() {
                                                row,row_bytes) == 0);
                         }
                     }
+    for (u32 pitch : {2559u, 1u << 20}) {
+        DecodedTexture out{};
+        out.info = {0, {640,360}, pitch};
+        const auto before = reads;
+        decoder.DecodeLinearTexture({}, out);
+        assert(reads == before && out.status == DecodedTexture::Status::TooLarge);
+        assert(out.output.empty() && out.copies.empty());
+    }
     fail = true;
     for (u32 pitch : {2560u,4096u}) {
-        DecodedTexture in{};
-        in.info = {0, {640,360}, pitch};
-        auto out = decoder.DecodeLinearTexture({}, std::move(in));
+        DecodedTexture out{};
+        out.info = {0, {640,360}, pitch};
+        decoder.DecodeLinearTexture({}, out);
         assert(out.status == DecodedTexture::Status::Unmapped &&
                out.output.empty() && out.copies.empty() && out.content_hash == 0);
     }

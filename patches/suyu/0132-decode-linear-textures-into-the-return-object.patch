@@ -1,0 +1,59 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -6952,7 +6952,10 @@
+             return d;
+         }
+         if (info.type == VideoCommon::ImageType::Linear) {
+-            return DecodeLinearTexture(tic, std::move(d));
++            // All exits return the same object, including linear textures.
++            // Keep its inline copy records in place instead of moving them.
++            DecodeLinearTexture(tic, d);
++            return d;
+         }
+         d.guest_size = VideoCommon::CalculateGuestSizeInBytes(info);
+         if (d.guest_size == 0 || d.guest_size > (64u << 20)) {
+@@ -7107,7 +7110,7 @@
+     /// Pitch-linear 2D textures (one level): the CPU writes these directly, e.g.
+     /// the font glyph cache behind every menu and HUD string, and video frames.
+     /// Rows are read at the TIC pitch and packed tightly.
+-    DecodedTexture DecodeLinearTexture(const Tegra::Texture::TICEntry& tic, DecodedTexture d) const {
++    void DecodeLinearTexture(const Tegra::Texture::TICEntry& tic, DecodedTexture& d) const {
+         const auto& info = d.info;
+         const u32 bw = VideoCore::Surface::DefaultBlockWidth(info.format);
+         const u32 bh = VideoCore::Surface::DefaultBlockHeight(info.format);
+@@ -7117,7 +7120,7 @@
+         const u32 pitch = info.pitch;
+         if (pitch < row_bytes || static_cast<u64>(pitch) * rows > (64u << 20)) {
+             d.status = DecodedTexture::Status::TooLarge;
+-            return d;
++            return;
+         }
+         d.guest_size = pitch * rows;
+         // Keep the input alive through copy metadata allocation, as before.
+@@ -7132,7 +7135,7 @@
+             wide_input = std::make_unique_for_overwrite<u8[]>(d.guest_size);
+             if (!Core::NvnHost::ReadGpuMemory(tic.Address(), wide_input.get(), d.guest_size)) {
+                 d.status = DecodedTexture::Status::Unmapped;
+-                return d;
++                return;
+             }
+             d.content_hash = TextureContentHash(wide_input.get(), d.guest_size, false);
+             d.output.reserve(packed);
+@@ -7144,7 +7147,7 @@
+             input.resize(d.guest_size);
+             if (!Core::NvnHost::ReadGpuMemory(tic.Address(), input.data(), input.size())) {
+                 d.status = DecodedTexture::Status::Unmapped;
+-                return d;
++                return;
+             }
+             d.content_hash = TextureContentHash(input.data(), input.size(), false);
+             PackLinearRows(d.output, input, pitch, row_bytes, rows);
+@@ -7160,7 +7163,6 @@
+         d.copies.push_back(c);
+         d.host_size = d.output.size();
+         d.status = DecodedTexture::Status::Ok;
+-        return d;
+     }
+
+     SampledTexture UploadTextureInner(const Tegra::Texture::TICEntry& tic) {

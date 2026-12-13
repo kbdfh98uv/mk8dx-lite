@@ -232,6 +232,8 @@ def main():
               (patches / '0130-borrow-cached-program-stage-keys.patch').read_text())
         apply('native-pass-first-color.patch',
               (patches / '0131-retain-only-first-color-target-for-pass-diagnostics.patch').read_text())
+        apply('native-texture-decode-return-slot.patch',
+              (patches / '0132-decode-linear-textures-into-the-return-object.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         assert 'texture_prefetch_deferred_bursts,texture_deferred_skipped_draws' in uint_source
         assert 'textures_deferred_frames, skip_deferred);' in uint_source
@@ -971,9 +973,11 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', '-pthread', str(reader_test), '-o', str(root / 'gpu_reader_test')], check=True)
         subprocess.run([str(root / 'gpu_reader_test')], check=True)
-        linear = source[source.index('    DecodedTexture DecodeLinearTexture('):
+        linear = source[source.index('    void DecodeLinearTexture('):
                         source.index('    SampledTexture UploadTextureInner(')]
         assert linear.index('TextureContentHash(input.data(), input.size(), false)') < linear.index('PackLinearRows(d.output, input, pitch, row_bytes, rows);')
+        assert 'DecodeLinearTexture(tic, d);\n            return d;' in source
+        assert 'return d;' not in linear
         assert 'c.buffer_size = d.output.size();' in linear
         assert 'd.host_size = d.output.size();' in linear
         pack_begin = source.index('static void PackLinearRows(')
