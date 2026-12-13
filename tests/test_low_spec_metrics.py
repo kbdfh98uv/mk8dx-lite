@@ -19,6 +19,62 @@ spec.loader.exec_module(metrics)
 
 
 class MetricsTests(unittest.TestCase):
+    def test_swap_context_separates_capacity_occupancy_and_zram_allocation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'swaps').write_text(
+                'Filename Type Size Used Priority\n'
+                '/dev/zram0 partition 1048576 262144 100\n'
+                '/dev/zram1 partition 524288 0 90\n'
+                '/dev/zram2 partition 524288 0 80\n'
+                '/dev/zram3 partition 524288 512 70\n'
+                '/dev/disk/by-label/SWAP partition 2048 256 -1\n'
+                '/home/private name/swap file 16384 8192 -2\n')
+            sys_block = root / 'block'
+            for name, stats in (('zram0', '268435456 42949672 50331648 0 0 0 0 0 0'),
+                                ('zram1', '0 0 0 0 0'), ('zram3', '1000 invalid 0 0')):
+                device = sys_block / name
+                device.mkdir(parents=True)
+                (device / 'mm_stat').write_text(stats)
+            summary = metrics.swap_context(root, sys_block)
+            first, empty, missing, malformed, partition, file = summary['devices']
+            self.assertEqual(first, dict(type='partition', size_kib=1048576, used_kib=262144,
+                                         priority=100, zram_device='zram0', zram_allocated_bytes=50331648))
+            self.assertEqual(empty['zram_allocated_bytes'], 0)
+            for entry in missing, malformed, partition, file:
+                self.assertIsNone(entry['zram_allocated_bytes'])
+            self.assertIsNone(partition['zram_device'])
+            self.assertIsNone(file['zram_device'])
+            self.assertEqual(partition['priority'], -1)
+            self.assertNotIn('/home/', json.dumps(summary))
+            self.assertNotIn('by-label', json.dumps(summary))
+            self.assertGreater(summary['monotonic_ns'], 0)
+
+    def test_swap_context_empty_is_known_but_missing_or_malformed_is_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / 'swaps'
+            with self.assertRaises(OSError):
+                metrics.swap_context(root, root)
+            header = 'Filename Type Size Used Priority\n'
+            data.write_text(header)
+            self.assertEqual(metrics.swap_context(root, root)['devices'], [])
+            for invalid in ('', 'wrong header', header + '/dev/zram0 partition 128 129 100',
+                            header + '/dev/zram0 partition 128 -1 100',
+                            header + '/dev/zram0 partition 128 10 invalid',
+                            header + '/dev/zram0 partition 128 10 100\n' * 2):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, '/proc/swaps'):
+                    data.write_text(invalid)
+                    metrics.swap_context(root, root)
+
+    def test_swap_context_cli_is_read_only_and_handles_unknown(self):
+        with patch.object(sys, 'argv', [str(script), 'swap-context']), \
+                patch.object(metrics, 'swap_context', return_value={'devices': []}) as snapshot, \
+                patch('builtins.print') as write:
+            metrics.main()
+            snapshot.assert_called_once_with()
+            self.assertEqual(json.loads(write.call_args.args[0]), {'devices': []})
+
     def test_preflight_uses_available_ram_not_swap_and_does_not_create_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp)

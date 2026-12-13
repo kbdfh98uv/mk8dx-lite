@@ -138,6 +138,22 @@ The example excludes startup and compares RAM and swap during seconds 15 through
 
 For each run, the resource and matched-timeline comparisons also report `host_swap_io`: pages swapped in and out system-wide between the first and last accepted resource samples, with the observed span in seconds. This is separate from the process tree’s peak SwapPss, which measures occupancy. A null value means the counters were not available throughout the window; zero means no change was observed. Host swap I/O does not identify which process swapped or prove that swapping caused a particular stall.
 
+Keep the host swap setup fixed across A/B repetitions. To record its context
+outside the timed race sampler, run this at equivalent boundaries:
+```sh
+python3 tools/low-spec-metrics.py swap-context > run1.swap-before.json
+# Run the existing capture without changing swap settings.
+python3 tools/low-spec-metrics.py swap-context > run1.swap-after.json
+```
+The snapshot redacts swapfile paths and lists capacity, occupancy and priority.
+For standard active `/dev/zramN` devices, `zram_allocated_bytes` is the host
+RAM allocated by zram, including overhead (kernel
+[`mm_stat` documentation](https://docs.kernel.org/admin-guide/blockdev/zram.html#stats)).
+It is neither the configured capacity nor game memory. Do not add it to PSS
+or SwapPss, and do not infer disk backing for unrecognized device aliases.
+Null allocation means unavailable or not applicable; only a reported zero is
+a measured zero. The two snapshots are context, not an in-race peak.
+
 Add `--cpu` to compare average CPU demand for the engine process, excluding child processes. One core means one CPU-second per wall-clock second; the value can exceed one. The calculation uses the change in cumulative user plus kernel CPU time between the first and last sample inside the window, and reports that measured duration. Use fresh captures: older files lack CPU data. Lower CPU demand alone does not show improved performance if the run also did less work or presented fewer frames. The per-run CPU breakdown reports `user_avg_cores` and `system_avg_cores` from the same samples, without additional kernel reads. They are diagnostic values, not independent scores: kernel-mode time is CPU time charged to the measured process, not I/O wait, total driver work, or system-wide kernel CPU. Legacy captures and missing, inconsistent or reset split counters report `null` for the breakdown without changing the aggregate. [Linux process CPU accounting](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html).
 
 The Linux timeline also reports `engine_cpu_per_present` for each run. It

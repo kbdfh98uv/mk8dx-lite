@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import statistics
 import shutil
 import time
@@ -46,6 +47,49 @@ def preflight(profile, proc=Path('/proc')):
             'profile_filesystem_free_gib': round(disk_free / (1024 ** 3), 2),
             'base_disk_budget_gib': 8, 'base_disk_budget_pass': disk_free >= 8 * 1024 ** 3,
             'note': 'Snapshot only. Default shared filesystem budget excludes copied game inputs, firmware and optional content. Existing mounts, storage overrides, cgroups and memory changes may alter the result. No game or Vulkan compatibility test.'}
+
+
+def swap_context(proc=Path('/proc'), sys_block=Path('/sys/block')):
+    """Read the host swap configuration without recording personal swapfile paths."""
+    lines = (proc / 'swaps').read_text(errors='surrogateescape').splitlines()
+    if not lines or lines[0].split() != ['Filename', 'Type', 'Size', 'Used', 'Priority']:
+        raise ValueError('invalid /proc/swaps header')
+    devices = []
+    seen = set()
+    for line in lines[1:]:
+        if not line.strip():
+            continue
+        columns = line.rsplit(None, 4)
+        if len(columns) != 5:
+            raise ValueError('invalid /proc/swaps row')
+        filename, kind, size, used, priority = columns
+        if (not filename.startswith('/') or filename in seen or kind not in ('partition', 'file') or
+                not all(re.fullmatch(r'[0-9]+', value) for value in (size, used)) or
+                not re.fullmatch(r'-?[0-9]+', priority)):
+            raise ValueError('invalid or duplicate /proc/swaps row')
+        size_kib, used_kib = int(size), int(used)
+        if used_kib > size_kib:
+            raise ValueError('invalid /proc/swaps usage')
+        seen.add(filename)
+        device = dict(type=kind, size_kib=size_kib, used_kib=used_kib, priority=int(priority),
+                      zram_device=None, zram_allocated_bytes=None)
+        # Standard zram block names only. An unrecognized alias is not
+        # evidence that a swap entry goes to disk.
+        match = re.fullmatch(r'/dev/(zram[0-9]+)', filename) if kind == 'partition' else None
+        if match:
+            name = match[1]
+            device['zram_device'] = name
+            try:
+                values = (sys_block / name / 'mm_stat').read_text(encoding='ascii', errors='replace').split()
+                if len(values) >= 3 and all(re.fullmatch(r'[0-9]+', value) for value in values[:3]):
+                    # bytes allocated by zram, including overhead; not disk size or SwapPss.
+                    device['zram_allocated_bytes'] = int(values[2])
+            except OSError:
+                pass
+        devices.append(device)
+    return dict(monotonic_ns=time.clock_gettime_ns(time.CLOCK_MONOTONIC), devices=devices,
+                note='Host snapshot, not game memory. Do not add zram allocation to process SwapPss. '
+                     'Null zram allocation is unknown or not applicable, not zero.')
 
 
 def descendants(root, proc):
@@ -1013,7 +1057,14 @@ def main():
     resources_cmp.add_argument('--cpu', action='store_true', help='also compare the engine CPU time')
     pf = sub.add_parser('preflight', help='read-only RAM and disk snapshot before setup')
     pf.add_argument('--profile', type=Path, default=Path.home() / 'racing8-low-spec')
+    sub.add_parser('swap-context', help='read-only snapshot of active swap and host zram RAM allocation')
     args = parser.parse_args()
+    if args.mode == 'swap-context':
+        try:
+            print(json.dumps(swap_context(), indent=2))
+        except (OSError, ValueError) as exc:
+            parser.exit(1, f'{exc}\n')
+        return
     if args.mode == 'preflight':
         try:
             print(json.dumps(preflight(args.profile), indent=2))
