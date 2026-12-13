@@ -1,0 +1,109 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2888,6 +2888,16 @@
+         return std::clamp(8192.0f / std::max(longest, 1.0f), 1.0f, 2.0f);
+     }
+
++    Image* FindImageAlias(const ImageKey& key) const {
++        if (post_phase && up_alias && key == tm_key) {
++            return up_alias; // after the upscale point the 3D composite is the upscaled image
++        }
++        if (ss_alias && key == ss_key) {
++            return ss_alias; // supersampling: after the 3D passes the scene colour is its averaged-down copy
++        }
++        return nullptr;
++    }
++
+     Image* GetImage(const TextureDesc& t, bool create = true, bool render_target = false) {
+         if (!t.valid || t.width == 0 || t.height == 0) {
+             return nullptr;
+@@ -2898,12 +2908,7 @@
+             return nullptr;
+         }
+         const ImageKey key{t.pool, t.offset, TexelClass(info->format), t.width, t.height};
+-        if (post_phase && up_alias && key == tm_key) {
+-            return up_alias; // after the upscale point the 3D composite is the upscaled image
+-        }
+-        if (ss_alias && key == ss_key) {
+-            return ss_alias; // supersampling: after the 3D passes the scene colour is its averaged-down copy
+-        }
++        if (Image* alias = FindImageAlias(key)) return alias;
+         if (const auto it = images.find(key); it != images.end()) {
+             Image& existing = it->second;
+             if (create && render_target && existing.scalable) {
+@@ -3184,19 +3189,43 @@
+         retired.push_back(std::move(t));
+     }
+
+-    Image* FindImageByStorage(const TextureDesc& t) {
+-        if (!t.valid || t.pool == 0) {
+-            return nullptr;
+-        }
+-        const auto lo = images.lower_bound(ImageKey{t.pool, t.offset, 0, 0, 0});
+-        for (auto it = lo; it != images.end() && std::get<0>(it->first) == t.pool &&
+-                           std::get<1>(it->first) == t.offset;
+-             ++it) {
++    static bool HasImageStorage(const ImageKey& key, const TextureDesc& t) {
++        return std::get<0>(key) == t.pool && std::get<1>(key) == t.offset;
++    }
++
++    Image* ScanImageStorage(const TextureDesc& t, std::map<ImageKey, Image>::iterator first) {
++        for (auto it = first; it != images.end() && HasImageStorage(it->first, t); ++it) {
+             if (it->second.guest_width == t.width && it->second.guest_height == t.height) {
+                 return &it->second;
+             }
+         }
+         return nullptr;
++    }
++
++    Image* FindImageByStorage(const TextureDesc& t) {
++        if (!t.valid || t.pool == 0) return nullptr;
++        return ScanImageStorage(t, images.lower_bound(ImageKey{t.pool, t.offset, 0, 0, 0}));
++    }
++
++    Image* FindSampleImage(const TextureDesc& t) {
++        if (t.valid && t.width && t.height) {
++            if (const auto info = MapFormat(t.format)) {
++                const ImageKey key{t.pool, t.offset, TexelClass(info->format), t.width, t.height};
++                if (Image* alias = FindImageAlias(key)) return alias;
++                const auto next = images.lower_bound(key);
++                if (next != images.end() && next->first == key) return &next->second;
++                if (t.pool == 0) return nullptr; // storage aliasing is disabled for pool zero
++                // An absent storage range needs no second tree walk. If an
++                // earlier key shares the storage, preserve the original first
++                // matching fallback across the complete ordered range.
++                if (next == images.begin() || !HasImageStorage(std::prev(next)->first, t)) {
++                    return ScanImageStorage(t, next);
++                }
++            } else {
++                ++unsupported_formats;
++            }
++        }
++        return FindImageByStorage(t);
+     }
+
+     /// A view may only reinterpret between formats of one compatibility class (same texel size; never across colour, depth and
+@@ -4311,7 +4340,7 @@
+             return;
+         }
+         const TextureDesc t = Core::NvnHost::LookupTextureId(id);
+-        if (GetImage(t, false) || FindImageByStorage(t)) {
++        if (FindSampleImage(t)) {
+             return;
+         }
+         jobs.emplace_back(key, tic);
+@@ -6257,11 +6286,8 @@
+             const u64 handle = st.textures[nvn_stage][slot];
+             if (handle != 0) {
+                 const TextureDesc t = Core::NvnHost::LookupTextureId(static_cast<u32>(handle & 0xFFFFF));
+-                Image* img = GetImage(t, false);
+-                if (!img) {
+-                    // A view of a native target in another format: same storage, same size.
+-                    img = FindImageByStorage(t);
+-                }
++                // Exact native target, or a view of the same storage and size.
++                Image* img = FindSampleImage(t);
+                 if (dump_frame) {
+                     KartRe::Log("dumpframe pass{:03} tex slot={} id={:#x} desc valid={} {}x{} fmt {} "
+                                 "pool={:#x} off={:#x} -> {}",

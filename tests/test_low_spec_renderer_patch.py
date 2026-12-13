@@ -206,6 +206,7 @@ def main():
         apply('native-layer-copy-offsets.patch', (patches / '0112-initialize-layer-copy-offsets.patch').read_text())
         apply('native-uint-output-mask.patch', (patches / '0113-cache-integer-output-mask-on-bind.patch').read_text())
         apply('native-render-pass-formats.patch', (patches / '0114-record-render-pass-formats-only-for-validation.patch').read_text())
+        apply('native-exact-image-storage-search.patch', (patches / '0115-reuse-exact-image-search-for-storage-fallback.patch').read_text())
         uint_source = (root / RENDERER).read_text()
         uint_begin = uint_source.index('    static u32 UintOutputMask(')
         uint_end = uint_source.index('    ProgramEntry* GetProgram(', uint_begin)
@@ -1544,6 +1545,15 @@ int main() {
                         '-Werror', '-Wno-missing-field-initializers', str(attachment_test), '-o',
                         str(root / 'render_attachment_prefix_test')], check=True)
         subprocess.run([str(root / 'render_attachment_prefix_test')], check=True)
+        image_lookup_fixture = (ROOT / 'tests/sample_image_lookup_fixture.cpp').read_text()
+        image_lookup = root / 'sample_image_lookup.cpp'
+        image_lookup.write_text(image_lookup_fixture.replace('/* EXACT_SAMPLE_IMAGE_LOOKUP */', '\n'.join(
+            exact_block('    ' + sig + '(', '\n    }') for sig in (
+                'Image* FindImageAlias', 'static bool HasImageStorage', 'Image* ScanImageStorage',
+                'Image* FindImageByStorage', 'Image* FindSampleImage'))))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
+                        str(image_lookup), '-o', str(root / 'sample_image_lookup')], check=True)
+        subprocess.run([str(root / 'sample_image_lookup')], check=True)
         assert source.count('LowSpec::RunJobs(') == 5
         assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source
