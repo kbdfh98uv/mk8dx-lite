@@ -1,0 +1,37 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -793,16 +793,22 @@
+     const u8* data() const { return buf.get(); }
+     u8* data() { return buf.get(); }
+     const u8* begin() const { return buf.get(); }
++    /// Remember the prior frame's sizing heuristic without allocating for an empty frame.
++    void HintCapacity(size_t n) { cap = n; } // called only on a fresh buffer
++
++private:
+     void reserve(size_t n) {
+-        if (n <= cap) return;
++        if (buf && n <= cap) return;
+         std::unique_ptr<u8[]> fresh{new u8[n]};
+         if (used) std::memcpy(fresh.get(), buf.get(), used);
+         buf = std::move(fresh);
+         cap = n;
+     }
++public:
+     /// Grows by n bytes (uninitialized); returns the offset of the new bytes.
+     size_t grow(size_t n) {
+-        if (used + n > cap) reserve(std::max(cap * 2, used + n + (1u << 20)));
++        if (n && !buf && n <= cap) reserve(cap);
++        else if (used + n > cap) reserve(std::max(cap * 2, used + n + (1u << 20)));
+         const size_t at = used;
+         used += n;
+         return at;
+@@ -1966,7 +1972,7 @@
+             queue.push_back(std::move(building));
+         }
+         building = {};
+-        building.snapshot.reserve(last_snapshot_size + (last_snapshot_size >> 2) + (1u << 20));
++        building.snapshot.HintCapacity(last_snapshot_size + (last_snapshot_size >> 2) + (1u << 20));
+         cv.notify_one();
+     }
+ 
