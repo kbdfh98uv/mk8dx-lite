@@ -1,0 +1,31 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index 0c06d8b..8d18ea8 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -7200,7 +7200,12 @@ private:
+ 
+     SampledTexture UploadTextureInner(const Tegra::Texture::TICEntry& tic) {
+-        std::optional<DecodedTexture> d;
+-        if (pre_threads.empty() || !TakePredecoded(TicKey(tic), tic, d)) d.emplace(DecodeTexture(tic));
+-        return CreateTexture(tic, *d);
++        if (!pre_threads.empty()) {
++            std::optional<DecodedTexture> cached;
++            if (TakePredecoded(TicKey(tic), tic, cached)) return CreateTexture(tic, *cached);
++        }
++        // Construct the synchronous result directly; moving an inline copy table
++        // into an optional would copy each region before upload.
++        auto decoded = DecodeTexture(tic);
++        return CreateTexture(tic, decoded);
+     }
+ 
+@@ -7239,6 +7244,8 @@ private:
+         const auto it = predecoded.find(key);
+         if (it == predecoded.end()) return false;
+-        PreEntry entry = std::move(it->second);
+-        predecoded.erase(it);
++        // Keep the existing node as owner during validation. Extracting it
++        // under the lock avoids moving the inline region table twice on a hit.
++        auto node = predecoded.extract(it);
++        auto& entry = node.mapped();
+         predecoded_bytes -= entry.tex.output.capacity();
+         lock.unlock();
