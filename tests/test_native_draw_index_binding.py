@@ -43,6 +43,8 @@ struct Driver {
 ''' + tracker + r'''
 struct Renderer {
     Driver vk;
+    // Push constants have a separate fixture; provide the begin-recording hook here.
+    struct { void Invalidate() {} } draw_push_state;
     int cmd = 7; // deliberately reuse the same handle after begin
 ''' + wrapper + r'''
 };
