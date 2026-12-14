@@ -1,0 +1,47 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index 93a59d3..2011d16 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -685,14 +685,11 @@ public:
+         for (auto& t : workers) t.join();
+     }
+     /// Copies every job into dst and returns when all are done. Large jobs are split so the threads finish together.
+-    void Run(const std::vector<Job>& jobs, u8* dst_base) {
+-        // Skip measuring the batch when its count or worker availability already forces serial copying.
++    void Run(const std::vector<Job>& jobs, u8* dst_base, u64 total) {
+         if (workers.empty() || jobs.size() < 4) {
+             for (const Job& j : jobs) Copy(j, dst_base);
+             return;
+         }
+-        u64 total = 0;
+-        for (const Job& j : jobs) total += j.bytes;
+         if (total < (256u << 10)) {
+             for (const Job& j : jobs) Copy(j, dst_base);
+             return;
+@@ -1830,7 +1827,7 @@ public:
+         }
+         ++submit_count;
+         const Profile::WallTimer t_submit;
+-        u64 snap_bytes = 0, vertex_bytes = 0;
++        u64 snap_bytes = 0, vertex_bytes = 0, texture_bytes = 0;
+         ReserveFrameCommands(building.commands, commands.size());
+         ++building.submits;
+         // The same buffer bound by many draws is read once per submit: guest memory cannot change while this call runs,
+@@ -1858,6 +1855,7 @@ public:
+                 if (bytes && bytes <= (64u << 20)) {
+                     const size_t at = building.snapshot.grow((bytes + 15) & ~u64{15});
+                     snap_jobs.push_back({c->address, at, bytes});
++                    texture_bytes += bytes;
+                     copy.snap = at + 1;
+                     copy.snap_size = bytes;
+                 }
+@@ -1891,7 +1889,8 @@ public:
+         }
+         // The copies, all at once (the buffer may have moved while it grew, so offsets until here), over the copy threads.
+         const Profile::WallTimer t_snap;
+-        snap_pool.Run(snap_jobs, building.snapshot.data());
++        // Totals reflect only jobs actually queued, not aliases or snapshot padding.
++        snap_pool.Run(snap_jobs, building.snapshot.data(), snap_bytes + vertex_bytes + texture_bytes);
+         if (Profile::enabled) {
+             submit_snap_ns += t_snap.ElapsedNs();
+             submit_ns += t_submit.ElapsedNs();
