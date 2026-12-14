@@ -84,3 +84,35 @@ jobs:
           name: windows-engine
           path: stage
           if-no-files-found: error
+  engine_imports:
+    needs: engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-engine
+          path: windows-engine-artifact
+      - name: Inspect the staged x64 engine and DLLs without running them
+        id: inspect
+        shell: bash
+        run: |
+          mkdir -p windows-import-report
+          printf 'commit=%s\nrun=%s\nattempt=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > windows-import-report/source.txt
+          for file in mk8d-engine.exe kartrecomp-export.exe; do
+            if [[ ! -s "windows-engine-artifact/engine/$file" ]]; then
+              echo "Missing or empty engine/$file" | tee windows-import-report/error.txt >&2
+              exit 1
+            fi
+          done
+          python3 packaging/windows/audit-package-imports.py windows-engine-artifact \
+            > windows-import-report/windows-imports.json
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && (steps.inspect.outcome == 'success' || steps.inspect.outcome == 'failure') }}
+        with:
+          name: windows-engine-imports
+          path: windows-import-report
+          if-no-files-found: error

@@ -13,6 +13,14 @@ and the compiler executables in `toolchain/bin`. It excludes the compiler
 sysroot. An x86 image in this x64 package or a file that cannot be inspected
 produces a nonzero exit code. Keep the report with the exact build revision.
 
+A successful engine job in the manual Windows workflow also runs this audit on
+its `windows-engine` artifact in Ubuntu. Download the separate
+`windows-engine-imports` artifact for the JSON and its exact commit/run stamp.
+The host-only check does not build or audit an engine. The automated report
+covers the staged engine and exporter, not the complete launcher package.
+Architecture and inspection errors fail the audit; dependency classifications
+are informational until checked on a clean Windows installation.
+
 For each image, check **elsewhere-in-package** and **unclassified-external**
 imports first. The first means the DLL exists in another directory, not that
 Windows can find it. The second includes any MSVC redistributable DLLs not
