@@ -1,0 +1,87 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index 2011d16..28539d4 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -5583,11 +5583,12 @@ private:
+ 
+     // Only ordinary consecutive pushes of the same complete supported write list
+     // can be skipped. Never compare struct padding or rely on a hash collision.
+-    static bool BuildPushDescriptorKey(std::string& key, VkPipelineLayout layout,
++    enum class PushKeyStatus { Unavailable, Changed, Unchanged };
++
++    static PushKeyStatus UpdatePushDescriptorKey(std::string& key, VkPipelineLayout layout,
+                                        const std::vector<VkWriteDescriptorSet>& writes) {
+-        key.clear();
+         constexpr u32 limit = 128;
+-        if (!layout || writes.empty() || writes.size() > limit) return false;
++        if (!layout || writes.empty() || writes.size() > limit) return PushKeyStatus::Unavailable;
+         // Pack scalar fields once, then update the reusable string in bulk.
+         // The count limits bound the stream; use struct sizes only as upper
+         // bounds, never serialize their (possibly uninitialized) padding.
+@@ -5604,26 +5605,30 @@ private:
+         put(write_count);
+         u32 total = 0;
+         for (const auto& w : writes) {
+-            if (w.pNext || !w.descriptorCount || w.descriptorCount > limit - total) return false;
++            if (w.pNext || !w.descriptorCount || w.descriptorCount > limit - total) return PushKeyStatus::Unavailable;
+             total += w.descriptorCount;
+             put(w.dstBinding); put(w.dstArrayElement); put(w.descriptorType); put(w.descriptorCount);
+             if (w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+                 w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
+-                if (!w.pBufferInfo) return false;
++                if (!w.pBufferInfo) return PushKeyStatus::Unavailable;
+                 for (u32 k = 0; k < w.descriptorCount; ++k) {
+                     const auto& b = w.pBufferInfo[k];
+                     put(b.buffer); put(b.offset); put(b.range);
+                 }
+             } else if (w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+-                if (!w.pImageInfo) return false;
++                if (!w.pImageInfo) return PushKeyStatus::Unavailable;
+                 for (u32 k = 0; k < w.descriptorCount; ++k) {
+                     const auto& im = w.pImageInfo[k];
+                     put(im.sampler); put(im.imageView); put(im.imageLayout);
+                 }
+-            } else return false;
++            } else return PushKeyStatus::Unavailable;
+         }
+-        key.assign(packed, static_cast<size_t>(out - packed));
+-        return true;
++        // Compare the temporary bytes directly. A hit needs no copy into
++        // the persistent key, and a miss needs only one retained string.
++        const std::string_view packed_key{packed, static_cast<size_t>(out - packed)};
++        if (std::string_view{key} == packed_key) return PushKeyStatus::Unchanged;
++        key.assign(packed_key);
++        return PushKeyStatus::Changed;
+     }
+ 
+     // Fallback devices cache allocated sets. Append their existing exact key
+@@ -5677,16 +5682,16 @@ private:
+             return (v ? v[0] == '1' && v[1] == '\0' : low && low[0] == '1' && low[1] == '\0') &&
+                    !std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE");
+         }();
+-        const bool supported = reuse && BuildPushDescriptorKey(push_descriptor_scratch, layout, writes);
+-        if (supported && push_descriptor_scratch == last_push_descriptor_key) {
++        const auto key_status = reuse ? UpdatePushDescriptorKey(last_push_descriptor_key, layout, writes)
++                                      : PushKeyStatus::Unavailable;
++        if (key_status == PushKeyStatus::Unchanged) {
+             ++descriptor_cache_hits;
+             return;
+         }
+         if (!writes.empty())
+             vk.vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
+                                          static_cast<u32>(writes.size()), writes.data());
+-        if (supported) last_push_descriptor_key.swap(push_descriptor_scratch);
+-        else last_push_descriptor_key.clear();
++        if (key_status == PushKeyStatus::Unavailable) last_push_descriptor_key.clear();
+     }
+ 
+     bool DrawImpl(DrawState& st, const Command& c) {
+@@ -12246,7 +12251,7 @@ private:
+     std::vector<VkDescriptorBufferInfo> draw_buffer_infos;
+     std::vector<VkDescriptorImageInfo> draw_image_infos;
+     std::string draw_descriptor_key;
+-    std::string last_push_descriptor_key, push_descriptor_scratch;
++    std::string last_push_descriptor_key;
+     std::string draw_pipeline_key;
+     u64 descriptor_cache_hits = 0;
+     std::atomic<u64> throttle_ns{0};
