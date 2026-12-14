@@ -7,6 +7,8 @@ Requires compile_commands.json and a Vulkan driver with VK_EXT_headless_surface.
 With Mesa software Vulkan set VK_DRIVER_FILES to the Lavapipe ICD manifest.
 The fixture relinks in a temp directory; it does not modify the engine binary.
 No title assets, SDL window, Wayland, or X11 are used.
+Set DOT_TEST_FSR_FLIGHT=1 to use FSR1 and require eight allocations and six
+resets across two fenced flight pools. The default path requires zero of both.
 """
 import csv
 import json
@@ -73,6 +75,9 @@ def main(build):
                    DOT_HEADLESS_PRESENT_FIXTURE="1", KARTRECOMP_NATIVE_GPU="shadow",
                    KARTRECOMP_LOW_SPEC_PRESENT_CSV=str(present), KARTRECOMP_NATIVE_READONLY_REUSE="1",
                    KARTRECOMP_OVERLAY_SHOTS="1", KARTRECOMP_NATIVE_SHOTS="1")
+        if os.environ.get("DOT_TEST_FSR_FLIGHT"):
+            env.update(KARTRECOMP_UPSCALER="fsr1", KARTRECOMP_LOW_SPEC="1",
+                       KARTRECOMP_NATIVE_FSR_FLIGHT_SETS="1")
         subprocess.run([str(exe), "--module-dir", str(modules)], cwd=tmp, env=env, check=True, timeout=40)
         with present.open() as f:
             rows = list(csv.DictReader(f))

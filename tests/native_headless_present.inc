@@ -10,7 +10,65 @@
                     dlsym(library, "vkGetInstanceProcAddr"));
                 return loader != nullptr;
             }
-            PFN_vkGetInstanceProcAddr Loader() override { return loader; }
+            // Observe only the per-flight descriptor pools (maxSets is 8192).
+            struct PoolProbe {
+                PFN_vkGetInstanceProcAddr gipa{};
+                PFN_vkGetDeviceProcAddr gdpa{};
+                PFN_vkCreateDescriptorPool create{};
+                PFN_vkAllocateDescriptorSets allocate{};
+                PFN_vkResetDescriptorPool reset{};
+                VkDescriptorPool pools[8]{};
+                unsigned created{}, allocated{}, resets{};
+                bool is_flight(VkDescriptorPool p) const {
+                    for (unsigned i=0;i<created && i<8;++i) if (pools[i]==p) return true;
+                    return false;
+                }
+            };
+            static PoolProbe& Probe() { static PoolProbe p; return p; }
+            static VKAPI_ATTR VkResult VKAPI_CALL CreatePool(VkDevice d,
+                 const VkDescriptorPoolCreateInfo* ci, const VkAllocationCallbacks* cb, VkDescriptorPool* pool) {
+                auto& p=Probe(); auto result=p.create(d,ci,cb,pool);
+                if (result==VK_SUCCESS && ci->maxSets==8192 && p.created<8) p.pools[p.created++]=*pool;
+                return result;
+            }
+            static VKAPI_ATTR VkResult VKAPI_CALL Allocate(VkDevice d,
+                 const VkDescriptorSetAllocateInfo* ai, VkDescriptorSet* sets) {
+                auto& p=Probe(); auto result=p.allocate(d,ai,sets);
+                if (p.is_flight(ai->descriptorPool) && result==VK_SUCCESS) ++p.allocated;
+                return result;
+            }
+            static VKAPI_ATTR VkResult VKAPI_CALL Reset(VkDevice d,VkDescriptorPool pool,
+                 VkDescriptorPoolResetFlags flags) {
+                auto& p=Probe(); auto result=p.reset(d,pool,flags);
+                if (p.is_flight(pool) && result==VK_SUCCESS) ++p.resets;
+                return result;
+            }
+            static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL DeviceFn(VkDevice d,const char* name) {
+                auto& p=Probe(); auto real=p.gdpa(d,name);
+                if (!real) return nullptr;
+                if (std::string_view{name}=="vkCreateDescriptorPool") {
+                    p.create=reinterpret_cast<PFN_vkCreateDescriptorPool>(real);
+                    return reinterpret_cast<PFN_vkVoidFunction>(CreatePool);
+                }
+                if (std::string_view{name}=="vkAllocateDescriptorSets") {
+                    p.allocate=reinterpret_cast<PFN_vkAllocateDescriptorSets>(real);
+                    return reinterpret_cast<PFN_vkVoidFunction>(Allocate);
+                }
+                if (std::string_view{name}=="vkResetDescriptorPool") {
+                    p.reset=reinterpret_cast<PFN_vkResetDescriptorPool>(real);
+                    return reinterpret_cast<PFN_vkVoidFunction>(Reset);
+                }
+                return real;
+            }
+            static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL InstanceFn(VkInstance i,const char* name) {
+                auto& p=Probe(); auto real=p.gipa(i,name);
+                if (real && std::string_view{name}=="vkGetDeviceProcAddr") {
+                    p.gdpa=reinterpret_cast<PFN_vkGetDeviceProcAddr>(real);
+                    return reinterpret_cast<PFN_vkVoidFunction>(DeviceFn);
+                }
+                return real;
+            }
+            PFN_vkGetInstanceProcAddr Loader() override { Probe().gipa=loader; return InstanceFn; }
             std::vector<const char*> InstanceExtensions() override {
                 return {VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME};
             }
@@ -50,5 +108,11 @@
             std::this_thread::sleep_for(std::chrono::milliseconds(160));
         }
         backend.reset();
+        const auto& p=FixtureSurface::Probe();
+        std::fprintf(stderr,"DOT_POOL_PROBE created=%u allocated=%u resets=%u\n",p.created,p.allocated,p.resets);
+        if (p.created!=2) return 72;
+        if (std::getenv("KARTRECOMP_NATIVE_FSR_FLIGHT_SETS")) {
+            if (p.allocated!=8 || p.resets!=6) return 73;
+        } else if (p.allocated!=0 || p.resets!=0) return 74;
         return 0;
     }
