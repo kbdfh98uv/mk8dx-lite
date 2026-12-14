@@ -1,0 +1,104 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index bb3c95d..f356326 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1199,6 +1199,26 @@ static u32 HighestIndex16(const u8* bytes, size_t count) {
+     return highest;
+ }
+ 
++// Index bindings are recording-local and independent of the graphics pipeline.
++struct DrawIndexBinding {
++    bool Update(VkBuffer buffer, VkDeviceSize offset, VkIndexType type) {
++        if (bound && offset == last_offset && buffer == last_buffer && type == last_type) return false;
++        last_offset = offset;
++        last_buffer = buffer;
++        last_type = type;
++        bound = true;
++        return true;
++    }
++
++    void Invalidate() { bound = false; }
++
++private:
++    VkDeviceSize last_offset{};
++    VkBuffer last_buffer{};
++    VkIndexType last_type{};
++    bool bound{};
++};
++
+ // Dynamic state is valid only after an ordinary pipeline bind and its first
+ // corresponding state command. Compare explicit fields, preserving float bits.
+ struct DrawDynamicState {
+@@ -6366,7 +6386,7 @@ private:
+                                       vb_offsets.data());
+         }
+         if (indexed) {
+-            vk.vkCmdBindIndexBuffer(cmd, ring, index_offset, vk_index);
++            BindDrawIndexBuffer(ring, index_offset, vk_index);
+             vk.vkCmdDrawIndexed(cmd, count, instance_count, 0, base_vertex, base_instance);
+         } else {
+             vk.vkCmdDraw(cmd, count, instance_count, first, base_instance);
+@@ -8533,7 +8553,7 @@ private:
+         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+         last_draw_pipeline = VK_NULL_HANDLE;
+-        vk.vkBeginCommandBuffer(cmd, &bi);
++        BeginDrawRecording(bi);
+         MemoryBarrier();
+         part_draws_from = draws_executed;
+     }
+@@ -9020,7 +9040,7 @@ private:
+             objmv_bind_xfb(cmd, 0, 1, &objmv_buffers[cur].buffer, &xoff, &xsize);
+             objmv_begin_xfb(cmd, 0, 0, nullptr, nullptr);
+             if (d.indexed) {
+-                vk.vkCmdBindIndexBuffer(cmd, ring, d.index_offset, d.index_type);
++                BindDrawIndexBuffer(ring, d.index_offset, d.index_type);
+                 vk.vkCmdDrawIndexed(cmd, d.count, 1, 0, d.base_vertex, 0);
+             } else {
+                 vk.vkCmdDraw(cmd, d.count, 1, d.first, 0);
+@@ -10237,7 +10257,7 @@ private:
+         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+         last_draw_pipeline = VK_NULL_HANDLE;
+-        vk.vkBeginCommandBuffer(cmd, &bi);
++        BeginDrawRecording(bi);
+         MemoryBarrier(); // after the earlier submissions' use of fg_out
+         RecordInterp(static_cast<float>(k) / static_cast<float>(fg_frame_mult));
+         const VkImageSubresourceRange color_range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+@@ -10294,7 +10314,7 @@ private:
+         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+         last_draw_pipeline = VK_NULL_HANDLE;
+-        vk.vkBeginCommandBuffer(cmd, &bi);
++        BeginDrawRecording(bi);
+         MemoryBarrier(); // after the first command buffer's writes (the window image, the clean copy)
+         const VkImageSubresourceRange color_range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+         const VkImage target = swap_images[index2];
+@@ -10853,7 +10873,7 @@ private:
+         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+         last_draw_pipeline = VK_NULL_HANDLE;
+-        vk.vkBeginCommandBuffer(cmd, &bi);
++        BeginDrawRecording(bi);
+         MemoryBarrier(); // after the previous frame, which may still be running
+         CollectGpuTiming(); // this slot's last frame (done): before its queries are reset
+         CollectMvTiming();
+@@ -11847,6 +11867,18 @@ private:
+     VkQueue queue_handle = VK_NULL_HANDLE;
+     VkCommandPool pool = VK_NULL_HANDLE;
+     VkCommandBuffer cmd = VK_NULL_HANDLE;
++    void BeginDrawRecording(const VkCommandBufferBeginInfo& info) {
++        draw_index_binding.Invalidate();
++        vk.vkBeginCommandBuffer(cmd, &info);
++    }
++
++    void BindDrawIndexBuffer(VkBuffer buffer, VkDeviceSize offset, VkIndexType type) {
++        if (draw_index_binding.Update(buffer, offset, type)) {
++            vk.vkCmdBindIndexBuffer(cmd, buffer, offset, type);
++        }
++    }
++
++    DrawIndexBinding draw_index_binding;
+     VkPipeline last_draw_pipeline = VK_NULL_HANDLE; ///< recording-local ordinary draw binding
+     VkPipelineLayout last_draw_descriptor_layout = VK_NULL_HANDLE;
+     VkDescriptorSet last_draw_descriptor_set = VK_NULL_HANDLE;
