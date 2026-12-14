@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise the exact patched Vulkan binding tracker against a mock driver."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -15,9 +16,10 @@ assert "vkCmdExecuteCommands" not in s
 assert "BindDrawIndexBuffer(ring, index_offset, vk_index);" in s
 assert "BindDrawIndexBuffer(ring, d.index_offset, d.index_type);" in s
 tracker = s[s.index("struct DrawIndexBinding {"):s.index("struct DrawDynamicState {")]
-start = s.index("    void BeginDrawRecording(")
-end = s.index("    VkPipeline last_draw_pipeline", start)
-wrapper = s[start:end]
+wrapper = "\n".join(
+    re.search(r"    void " + name + r"\([^\n]*\n.*?^    \}", s, re.M | re.S)[0]
+    for name in ("BeginDrawRecording", "BindDrawIndexBuffer")
+) + "\n    DrawIndexBinding draw_index_binding;\n"
 code = r'''
 #include <cassert>
 #include <cstdint>
@@ -44,7 +46,7 @@ struct Driver {
 struct Renderer {
     Driver vk;
     // Push constants have a separate fixture; provide the begin-recording hook here.
-    struct { void Invalidate() {} } draw_push_state;
+    struct { void Invalidate() {} } draw_push_state, draw_vertex_binding;
     int cmd = 7; // deliberately reuse the same handle after begin
 ''' + wrapper + r'''
 };
