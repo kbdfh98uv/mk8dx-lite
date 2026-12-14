@@ -1,0 +1,129 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index f1015d8..c261844 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1239,8 +1239,8 @@ constexpr u32 kNoFallbackUniformWrite = ~u32{0};
+ struct DescriptorRef {
+     VkDescriptorType type;
+-    u32 fallback_uniform_write; ///< for storage descriptors: prior uniform write in the same stage
++    u32 buffer_arg; ///< aligned uniform byte range, or prior uniform write for storage buffers
+     u32 count;
+     int stage_index; ///< index into ProgramEntry::stages
+-    u32 desc_index;  ///< index inside that stage's descriptor list of this type
++    u32 desc_index;  ///< uniform hardware slot, otherwise index in the stage's descriptor list
+ };
+ 
+@@ -4688,5 +4688,12 @@ private:
+         };
+         const auto no_fallback = [](const auto&) { return kNoFallbackUniformWrite; };
+-        add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, info.constant_buffer_descriptors, no_fallback);
++        // Slot and aligned range are properties of the translated shader, not the draw.
++        for (const auto& cb : info.constant_buffer_descriptors) {
++            const u32 used = std::max<u32>(info.constant_buffer_used_sizes[cb.index], 16);
++            const u32 range = std::min<u32>((used + 15) & ~15u, 0x10000);
++            bindings.push_back({binding++, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, cb.count, stage_flag, nullptr});
++            entry.descriptors.push_back(
++                {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, range, cb.count, static_cast<int>(si), cb.index});
++        }
+         if (!info.storage_buffers_descriptors.empty()) {
+             // Draw() emits writes in descriptor order. Record the same last
+@@ -5957,11 +5964,10 @@ private:
+             w.descriptorType = d.type;
+             if (d.type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
+-                const auto& cb = stage.info.constant_buffer_descriptors[d.desc_index];
+-                const u32 used = std::max<u32>(stage.info.constant_buffer_used_sizes[cb.index], 16);
+-                const u64 size = std::min<u64>((used + 15) & ~15u, 0x10000);
++                const u32 slot = d.desc_index;
++                const u64 size = d.buffer_arg;
+                 std::optional<u64> off;
+-                if (cb.index >= 3 && cb.index - 3 < 16 &&
+-                    st.uniforms[nvn_stage][cb.index - 3].address) {
+-                    const auto& u = st.uniforms[nvn_stage][cb.index - 3];
++                if (slot >= 3 && slot - 3 < 16 &&
++                    st.uniforms[nvn_stage][slot - 3].address) {
++                    const auto& u = st.uniforms[nvn_stage][slot - 3];
+                     if (const auto sh = ubo_shadow.find(u.address); sh != ubo_shadow.end()) {
+                         // Updated in-stream earlier this frame: the shadow is current.
+@@ -6024,5 +6030,5 @@ private:
+                         off = UploadGpu(u.address, size, ubo_align);
+                     }
+-                } else if (cb.index == 1 && stage.constants) {
++                } else if (slot == 1 && stage.constants) {
+                     // Hardware cbuf 1 holds the compiler's literal constants, placed
+                     // after the code (see ConstantsAddress).
+@@ -6033,10 +6039,10 @@ private:
+                     off = Allocate(size, ubo_align);
+                     if (off) {
+-                        if (cb.index == 2) {
++                        if (slot == 2) {
+                             WriteTextureHandleCbuf(ring_ptr + *off, size, st.textures[nvn_stage]);
+                         } else {
+                             std::memset(ring_ptr + *off, 0, size);
+                         }
+-                        if (cb.index == 0 && nvn_stage < 5) {
++                        if (slot == 0 && nvn_stage < 5) {
+                             // Driver cbuf 0 of graphics stages: storage buffer descriptors
+                             // (u64 address, u32 size) from c0+0x110, 16 bytes per NVN slot
+@@ -6056,7 +6062,7 @@ private:
+                     return false;
+                 }
+-                if (cam_scan && nvn_stage == 0 && cb.index >= 3 && !cam_cur_ok && st.depth &&
++                if (cam_scan && nvn_stage == 0 && slot >= 3 && !cam_cur_ok && st.depth &&
+                     st.depth->guest_width == current_frame->present.width && size <= 1024 &&
+-                    cam_scanned.insert(st.uniforms[0][cb.index - 3].address).second) {
++                    cam_scanned.insert(st.uniforms[0][slot - 3].address).second) {
+                     FindCamera(reinterpret_cast<const float*>(ring_ptr + *off), size / 4);
+                 }
+@@ -6071,5 +6077,5 @@ private:
+                     const bool first_all =
+                         trace_all && fs_data && traced_set.size() < 20000 &&
+-                        traced_set.insert(fmt::format("{:x}/{}/{}", fs_data, nvn_stage, cb.index)).second;
++                        traced_set.insert(fmt::format("{:x}/{}/{}", fs_data, nvn_stage, slot)).second;
+                     if (first_all || (trace_fs && fs_data == trace_fs && traced_native < 64)) {
+                         ++traced_native;
+@@ -6077,14 +6083,14 @@ private:
+                         const float* f = reinterpret_cast<const float*>(ring_ptr + *off);
+                         for (u32 k = 0; k < std::min<u64>(32, size / 4); ++k) v += fmt::format(" {:.4g}", f[k]);
+-                        const u64 nvn_addr = cb.index >= 3 && cb.index - 3 < 16
+-                                                 ? st.uniforms[nvn_stage][cb.index - 3].address
+-                                                 : (cb.index == 1 ? stage.constants : 0);
++                        const u64 nvn_addr = slot >= 3 && slot - 3 < 16
++                                                 ? st.uniforms[nvn_stage][slot - 3].address
++                                                 : (slot == 1 ? stage.constants : 0);
+                         KartRe::Log("trace-fs native fs={:#x} vs={:#x}: nvn_stage{} cbuf{} gpu={:#x}:{}", fs_data,
+-                                    prog->stages.front().data, nvn_stage, cb.index, nvn_addr, v);
+-                        if (cb.index == 0 || (cb.index == 1 && nvn_stage == 1)) {
++                                    prog->stages.front().data, nvn_stage, slot, nvn_addr, v);
++                        if (slot == 0 || (slot == 1 && nvn_stage == 1)) {
+                             KartRe::Log("trace-fs native fs={:#x} state poly={:#x} color={:#x} blend0={:#x} mask={:#x} ds={:#x}",
+                                         fs_data, st.polygon, st.color, st.blend[0], st.channel_mask, st.depth_stencil);
+                         }
+-                        if (cb.index == 0) {
++                        if (slot == 0) {
+                             std::string sb;
+                             for (const auto& d2 : stage.info.storage_buffers_descriptors)
+@@ -6100,5 +6106,5 @@ private:
+                     }
+                 }
+-                if (KartRe::Enabled() && nvn_stage == 0 && cb.index >= 3 && cb.index <= 5 && st.depth && st.depth->guest_width == 1024 &&
++                if (KartRe::Enabled() && nvn_stage == 0 && slot >= 3 && slot <= 5 && st.depth && st.depth->guest_width == 1024 &&
+                     shadow_traced < 1200) {
+                     ++shadow_traced;
+@@ -6107,6 +6113,6 @@ private:
+                     for (u32 k = 0; k < std::min<u64>(16, size / 4); ++k) v += fmt::format(" {:.4g}", f[k]);
+                     KartRe::Log("shadow-draw nat vs={:#x} layer={} vp={}x{} c{} {:#x}:{}", prog->stages.front().data + 0x30,
+-                                st.depth_layer, st.viewport[2], st.viewport[3], cb.index,
+-                                st.uniforms[0][cb.index - 3].address, v);
++                                st.depth_layer, st.viewport[2], st.viewport[3], slot,
++                                st.uniforms[0][slot - 3].address, v);
+                 }
+                 buffer_infos.push_back({ring, *off, size});
+@@ -6126,6 +6132,6 @@ private:
+                     size = static_cast<u32>(bound.size);
+                     snapshot = bound.snapshot;
+-                } else if (d.fallback_uniform_write != kNoFallbackUniformWrite) {
+-                    const u64 uniform_offset = writes[d.fallback_uniform_write].pBufferInfo->offset;
++                } else if (d.buffer_arg != kNoFallbackUniformWrite) {
++                    const u64 uniform_offset = writes[d.buffer_arg].pBufferInfo->offset;
+                     std::memcpy(&address, ring_ptr + uniform_offset + sb.cbuf_offset, 8);
+                     std::memcpy(&size, ring_ptr + uniform_offset + sb.cbuf_offset + 8, 4);
