@@ -1,0 +1,75 @@
+diff --git a/src/suyu_cmd/native_gpu/low_spec_frame_upload_cache.h b/src/suyu_cmd/native_gpu/low_spec_frame_upload_cache.h
+new file mode 100644
+index 0000000..647b669
+--- /dev/null
++++ b/src/suyu_cmd/native_gpu/low_spec_frame_upload_cache.h
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <cstdint>
++#include <functional>
++#include <memory>
++#include <utility>
++
++#include <ankerl/unordered_dense.h>
++
++namespace KartRecomp::LowSpec {
++
++// Uploads are valid for one frame only. Keep the flat storage across normal
++// clears to avoid allocating a node for each vertex or uniform upload.
++template <class Entry, class Allocator = std::allocator<std::pair<std::uint64_t, Entry>>>
++class FrameUploadCache {
++    using Table = ankerl::unordered_dense::map<std::uint64_t, Entry,
++        ankerl::unordered_dense::hash<std::uint64_t>, std::equal_to<std::uint64_t>, Allocator>;
++public:
++    auto find(std::uint64_t key) const { return entries.find(key); }
++    auto end() const { return entries.end(); }
++    Entry& operator[](std::uint64_t key) { return entries[key]; }
++
++    void clear() {
++        // Drop course-entry bursts' storage in quiet scenes, but retain it
++        // across nearby bursts rather than reallocating it immediately.
++        if (entries.size() > 4096) {
++            large = true;
++        }
++        const bool quiet = entries.size() <= 1024;
++        entries.clear();
++        if (large) {
++            quiet_frames = quiet ? quiet_frames + 1 : 0;
++            if (quiet_frames == 16) {
++                entries.rehash(0);
++                large = false;
++                quiet_frames = 0;
++            }
++        }
++    }
++
++private:
++    Table entries;
++    unsigned quiet_frames{};
++    bool large{};
++};
++
++} // namespace KartRecomp::LowSpec
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index 2d840f5..93a59d3 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -5,6 +5,7 @@
+ #include "suyu_cmd/native_gpu/upscaler.h"
+ #include "suyu_cmd/native_gpu/low_spec_parallel.h"
+ #include "suyu_cmd/native_gpu/low_spec_readonly_upload.h"
++#include "suyu_cmd/native_gpu/low_spec_frame_upload_cache.h"
+ #include "suyu_cmd/native_gpu/overlay_menu.h"
+ #include "suyu_cmd/native_gpu/overlay_font.h"
+ #include "suyu_cmd/native_gpu/fg_spv.h"
+@@ -12230,7 +12231,7 @@ private:
+     };
+     LowSpec::ReadOnlyUploads snapshot_uploads, shadow_uploads;
+     LowSpec::LastIndexUpload last_index_upload;
+-    std::unordered_map<u64, UploadEntry> upload_cache; ///< this frame's uploads by guest range
++    LowSpec::FrameUploadCache<UploadEntry> upload_cache; ///< this frame's uploads by guest range
+     LowSpec::SnapshotRanges snap_dedupe;     ///< Submit(): ranges already copied by this submit
+     std::vector<SnapshotCopyPool::Job> snap_jobs;     ///< Submit(): copies queued for the end of the submit
+     SnapshotCopyPool snap_pool;
