@@ -87,3 +87,12 @@ selection. A missing end, skipped frame inside the selection, inconsistent
 clock, different PID, or weak resource coverage prevents the comparison.
 The timestamps align CPU and RAM with the chosen frames; they don't establish
 what caused a stall. The full Windows capture still needs a live test.
+
+Add `--texture-batch-ab` to the frame-anchored command for the unset vs
+32 MiB comparison. It verifies 0 and 32 in the CSVs in that order and
+includes in-window changes in batch splits, oversized requests, deferred
+bursts and skipped draws. Unchanged counters do not prove that prefetch was
+disabled or that textures appeared at the same time; check preload settings
+and visual timing separately. The frame report also counts intervals longer
+than the 30 Hz frame budget and longer than 50 ms, with the longest consecutive
+run in both frames and milliseconds. These are queue-present timings.

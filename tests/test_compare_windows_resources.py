@@ -104,6 +104,52 @@ class ResourcePairTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "end coverage"):
             ab.present_window(a, 40, ab.NS)
 
+    def add_batch_columns(self, path, budget, step):
+        rows = path.read_text().splitlines()
+        data = [rows[0] + ",texture_batch_mib," + ",".join(ab.TEXTURE_COUNTERS)]
+        for i, line in enumerate(rows[1:]):
+            data.append(line + f",{budget},{100+i*step},{10+i},50,{443+i*2}")
+        path.write_text("\n".join(data) + "\n", encoding="utf-8")
+
+    def test_texture_ab_reports_deltas_only_inside_the_frame_window(self):
+        a, b = self.qpc_inputs()
+        self.add_batch_columns(a, 0, 0)
+        self.add_batch_columns(b, 32, 3)
+        run = subprocess.run([sys.executable, SCRIPT, self.a, self.b,
+                              "--baseline-present", a, "--candidate-present", b,
+                              "--baseline-first-frame", "40", "--candidate-first-frame", "90",
+                              "--duration", "1", "--texture-batch-ab"],
+                             capture_output=True, text=True, check=True)
+        r = json.loads(run.stdout)["present"]
+        self.assertEqual(r["baseline"]["texture_batch"]["counter_deltas"]["texture_batch_splits"], 0)
+        variant = r["candidate"]
+        expected = 3 * variant["intervals"]
+        self.assertEqual(variant["texture_batch"]["counter_deltas"]["texture_batch_splits"], expected)
+        self.assertEqual(variant["texture_batch"]["counter_deltas"]["texture_deferred_skipped_draws"],
+                         2 * variant["intervals"])
+
+    def test_texture_ab_rejects_wrong_budget_missing_fields_and_counter_reset(self):
+        a, b = self.qpc_inputs()
+        with self.assertRaisesRegex(ValueError, "texture-batch telemetry"):
+            ab.present_window(b, 90, ab.NS, texture_budget=32)
+        self.add_batch_columns(a, 32, 3)
+        with self.assertRaisesRegex(ValueError, "expected texture budget 0"):
+            ab.present_window(a, 40, ab.NS, texture_budget=0)
+        rows = a.read_text().splitlines()
+        items = rows[3].split(",")
+        items[-1] = "1"
+        rows[3] = ",".join(items)
+        a.write_text("\n".join(rows) + "\n")
+        with self.assertRaisesRegex(ValueError, "negative or restarted"):
+            ab.present_window(a, 40, ab.NS, texture_budget=32)
+
+    def test_slow_streaks_measure_count_and_wall_time_separately(self):
+        times = [33.0, 35, 70, 20, 50, 55, 110, 30, 33.333333, 33.333334]
+        self.assertEqual(ab.slow_intervals(times, 1000/30),
+                         {"intervals": 6, "longest_run_intervals": 3, "longest_run_ms": 215})
+        self.assertEqual(ab.slow_intervals(times, 50),
+                         {"intervals": 3, "longest_run_intervals": 2, "longest_run_ms": 165})
+
     def test_matched_windows_and_distinct_memory_counters(self):
         self.write(self.a, self.make(range(0, 3 * ab.NS, Q)))
         self.write(self.b, self.make(range(0, 4 * ab.NS, Q), ram=64, commit=520, cores=2))

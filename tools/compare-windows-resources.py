@@ -41,7 +41,41 @@ def capture_rows(path):
             yield row
 
 
-def present_window(path, first_frame, span):
+TEXTURE_COUNTERS = ("texture_batch_splits", "texture_batch_oversized",
+                    "texture_prefetch_deferred_bursts", "texture_deferred_skipped_draws")
+
+
+def slow_intervals(times, threshold):
+    count = run = longest = 0
+    total_ms = longest_ms = 0.0
+    for value in times:
+        if value > threshold:
+            count += 1
+            run += 1
+            total_ms += value
+            longest = max(longest, run)
+            longest_ms = max(longest_ms, total_ms)
+        else:
+            run = 0
+            total_ms = 0.0
+    return {"intervals": count, "longest_run_intervals": longest,
+            "longest_run_ms": round(longest_ms, 6)}
+
+
+def texture_counters(path, row, budget, previous):
+    try:
+        actual = int(row["texture_batch_mib"])
+        values = tuple(int(row[key]) for key in TEXTURE_COUNTERS)
+    except (KeyError, ValueError, TypeError) as exc:
+        raise ValueError(f"{path.name}: missing or invalid texture-batch telemetry") from exc
+    if actual != budget:
+        raise ValueError(f"{path.name}: expected texture budget {budget} MiB, got {actual}")
+    if any(v < 0 for v in values) or (previous is not None and any(a > b for a, b in zip(previous, values))):
+        raise ValueError(f"{path.name}: texture counters are negative or restarted")
+    return values
+
+
+def present_window(path, first_frame, span, *, texture_budget=None):
     """Use intervals with both endpoints inside the QPC window."""
     with path.open(encoding="utf-8", newline="") as file:
         reader = csv.DictReader(file)
@@ -49,6 +83,7 @@ def present_window(path, first_frame, span):
             raise ValueError(f"{path.name}: incompatible present CSV")
         start = prior = pid = None
         times = []
+        first_counts = counts = None
         for r in reader:
             try:
                 frame, stamp, current_pid = (int(r[k]) for k in ("frame", "monotonic_ns", "pid"))
@@ -63,6 +98,8 @@ def present_window(path, first_frame, span):
                 if frame != first_frame:
                     break
                 start, pid = stamp, current_pid
+                if texture_budget is not None:
+                    first_counts = counts = texture_counters(path, r, texture_budget, None)
             else:
                 if frame != prior[0] + 1 or stamp <= prior[1] or current_pid != pid:
                     raise ValueError(f"{path.name}: present gap, restart or PID mismatch")
@@ -72,12 +109,23 @@ def present_window(path, first_frame, span):
                     if len(times) < 3:
                         raise ValueError(f"{path.name}: fewer than three complete present intervals")
                     ordered = sorted(times)
-                    return pid, start, {
+                    result = {
                         "first_frame": first_frame, "last_frame": prior[0], "intervals": len(times),
                         "median_ms": median(times),
                         "p95_ms": ordered[(95 * len(times) + 99) // 100 - 1],
                         "p99_ms": ordered[(99 * len(times) + 99) // 100 - 1],
+                        "slower_than_30hz": slow_intervals(times, 1000 / 30),
+                        "over_50_ms": slow_intervals(times, 50),
                     }
+                    if texture_budget is not None:
+                        result["texture_batch"] = {
+                            "budget_mib": texture_budget,
+                            "counter_deltas": {key: b - a for key, a, b in
+                                               zip(TEXTURE_COUNTERS, first_counts, counts)},
+                        }
+                    return pid, start, result
+                if texture_budget is not None:
+                    counts = texture_counters(path, r, texture_budget, counts)
                 times.append(dt)
             prior = frame, stamp
     raise ValueError(f"{path.name}: selected start frame or end coverage is missing")
@@ -99,11 +147,12 @@ def resource_origin(path, pid):
     return origin
 
 
-def compare_present(baseline, candidate, present_a, present_b, first_a, first_b, span, gap):
+def compare_present(baseline, candidate, present_a, present_b, first_a, first_b, span, gap,
+                    *, texture_batch_ab=False):
     if present_a.samefile(present_b):
         raise ValueError("baseline and candidate must be independent present files")
-    pid_a, stamp_a, frames_a = present_window(present_a, first_a, span)
-    pid_b, stamp_b, frames_b = present_window(present_b, first_b, span)
+    pid_a, stamp_a, frames_a = present_window(present_a, first_a, span, texture_budget=0 if texture_batch_ab else None)
+    pid_b, stamp_b, frames_b = present_window(present_b, first_b, span, texture_budget=32 if texture_batch_ab else None)
     start_a = stamp_a - resource_origin(baseline, pid_a)
     start_b = stamp_b - resource_origin(candidate, pid_b)
     if min(start_a, start_b) < 0:
@@ -191,6 +240,8 @@ def main():
     p.add_argument("--candidate-present", type=Path)
     p.add_argument("--baseline-first-frame", type=int)
     p.add_argument("--candidate-first-frame", type=int)
+    p.add_argument("--texture-batch-ab", action="store_true",
+                   help="require 0/32 MiB texture budgets in the paired present CSVs")
     args = p.parse_args()
     if not args.duration or not args.max_gap:
         p.error("--duration and --max-gap must be positive")
@@ -198,6 +249,8 @@ def main():
     frames = (args.baseline_present, args.candidate_present,
               args.baseline_first_frame, args.candidate_first_frame)
     by_frame = any(v is not None for v in frames)
+    if args.texture_batch_ab and not by_frame:
+        p.error("--texture-batch-ab requires present CSVs")
     if by_frame:
         if (any(v is None for v in frames) or any(v is not None for v in timing)
                 or min(frames[2:]) < 0):
@@ -206,7 +259,8 @@ def main():
         p.error("provide both elapsed starts or both present CSVs and first frames")
     try:
         if by_frame:
-            result = compare_present(args.baseline, args.candidate, *frames, args.duration, args.max_gap)
+            result = compare_present(args.baseline, args.candidate, *frames, args.duration, args.max_gap,
+                                     texture_batch_ab=args.texture_batch_ab)
         else:
             result = compare(args.baseline, args.candidate, *timing, args.duration, args.max_gap)
     except (OSError, ValueError) as exc:
