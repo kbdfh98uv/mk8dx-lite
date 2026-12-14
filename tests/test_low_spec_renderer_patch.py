@@ -616,6 +616,8 @@ int main(){
         assert 'snapshot_uploads.Clear();' in source and 'shadow_uploads.Clear();' in source
         assert 'shadow_uploads.Invalidate(c.address);' in source and 'last_index_upload.Clear();' in source
         assert 'reuse && read_ok ? last_index_upload.Find' in source
+        apply('readonly-upload-generation.patch',
+              (patches / '0142-reset-per-frame-upload-caches-by-generation.patch').read_text())
         upload_test = root / 'readonly_upload_test'
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', '-I', str(root), str(ROOT / 'tests/readonly_upload_fixture.cpp'),

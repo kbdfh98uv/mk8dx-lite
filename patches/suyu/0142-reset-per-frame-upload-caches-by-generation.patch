@@ -1,0 +1,47 @@
+diff --git a/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h b/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h
+--- a/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h
++++ b/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h
+@@ -73,10 +73,11 @@
+     struct Entry {
+         std::uint64_t key=0;
+         std::uint32_t size=0, avail=0, offset=0;
+-        bool valid=false;
++        std::uint8_t stamp=0;
+     };
+     static_assert(sizeof(Entry)<=24);
+     std::array<Entry, 256> entries{};
++    std::uint8_t generation=1;
+     Entry& Slot(std::uint64_t key) {
+         return entries[(key ^ (key >> 8) ^ (key >> 16) ^ (key >> 32)) & 255];
+     }
+@@ -84,7 +85,7 @@
+     std::optional<std::uint64_t> Find(std::uint64_t key, std::uint64_t size,
+                                      std::uint64_t avail, std::uint64_t align) {
+         const auto& e=Slot(key);
+-        if (align && e.valid && e.key==key && e.size>=size &&
++        if (align && e.stamp==generation && e.key==key && e.size>=size &&
+             std::min<std::uint64_t>(e.avail,size)==avail && e.offset%align==0) return e.offset;
+         return std::nullopt;
+     }
+@@ -95,12 +96,18 @@
+             return;
+         }
+         Slot(key)={key,static_cast<std::uint32_t>(size),static_cast<std::uint32_t>(avail),
+-                   static_cast<std::uint32_t>(offset),true};
++                   static_cast<std::uint32_t>(offset),generation};
+     }
+     void Invalidate(std::uint64_t key) {
+-        auto& e=Slot(key); if(e.valid && e.key==key)e.valid=false;
++        auto& e=Slot(key); if(e.stamp==generation && e.key==key)e.stamp=0;
++    }
++    void Clear() {
++        // Reuse the frame-local table without dirtying every entry each frame.
++        if (++generation==0) {
++            for (auto& e : entries) e.stamp=0;
++            generation=1;
++        }
+     }
+-    void Clear() { for(auto& e:entries)e.valid=false; }
+ };
+ 
+ inline bool UniformUpdateCoversSeed(std::uint64_t offset, std::size_t count,
