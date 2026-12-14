@@ -15,6 +15,8 @@ This records binds but does not submit an indexed draw.
 Set DOT_TEST_PUSH_CONSTANTS=1 to check byte changes, partial writes, and
 recording resets: eight frames each emit exactly five all-graphics writes.
 The probe does not issue draws using the test layout.
+Set DOT_TEST_VERTEX_BINDING=1 to verify matching prefixes, offset changes and
+recording resets against the software driver. No draw uses these vertex binds.
 """
 import csv
 import json
@@ -54,7 +56,8 @@ def main(build):
         replacement = None
         index_probe = os.environ.get("DOT_TEST_INDEX_BINDING")
         push_probe = os.environ.get("DOT_TEST_PUSH_CONSTANTS")
-        if index_probe or push_probe:
+        vertex_probe = os.environ.get("DOT_TEST_VERTEX_BINDING")
+        if index_probe or push_probe or vertex_probe:
             renderer = next(c for c in commands if c["file"].endswith("/native_gpu/vk_shadow_backend.cpp")
                             and "mk8d-engine.dir" in c["command"])
             original = Path(renderer["file"])
@@ -68,6 +71,22 @@ def main(build):
                                    + "        BindDrawIndexBuffer(ring, 32, VK_INDEX_TYPE_UINT16);\n" * 2
                                    + "        BindDrawIndexBuffer(ring, 32, VK_INDEX_TYPE_UINT32);\n" * 2
                                    + "        BindDrawIndexBuffer(ring, 0, VK_INDEX_TYPE_UINT16);\n" * 2)
+            if vertex_probe:
+                assert "void BindDrawVertexBuffers(" in render_source
+                commands_probe += """
+        {
+            const VkBuffer buffers[]{ring, ring};
+            constexpr VkDeviceSize full[]{184, 192};
+            constexpr VkDeviceSize changed[]{184, 200};
+            BindDrawVertexBuffers(2, buffers, full);
+            BindDrawVertexBuffers(2, buffers, full);
+            BindDrawVertexBuffers(1, buffers, full);
+            BindDrawVertexBuffers(2, buffers, changed);
+            BindDrawVertexBuffers(1, buffers, full);
+            BindDrawVertexBuffers(2, buffers, changed);
+            BindDrawVertexBuffers(2, buffers, full);
+        }
+"""
             if push_probe:
                 assert "void PushDrawConstants(" in render_source
                 create = "    DrawPushState draw_push_state;"

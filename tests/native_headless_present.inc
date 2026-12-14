@@ -19,6 +19,14 @@
                 PFN_vkResetDescriptorPool reset{};
                 PFN_vkCmdBindIndexBuffer bind_index{};
                 std::vector<std::pair<VkDeviceSize, VkIndexType>> index_calls;
+                PFN_vkCmdBindVertexBuffers bind_vertex{};
+                struct VertexBind {
+                    uint32_t first, count;
+                    VkDeviceSize second;
+                    bool matching_buffers;
+                    bool operator==(const VertexBind&) const = default;
+                };
+                std::vector<VertexBind> vertex_calls;
                 PFN_vkCmdPushConstants push_constants{};
                 std::vector<std::pair<uint32_t, uint8_t>> constant_calls;
                 VkDescriptorPool pools[8]{};
@@ -53,6 +61,15 @@
                 p.index_calls.emplace_back(offset,type);
                 p.bind_index(cmd,buffer,offset,type);
             }
+            static VKAPI_ATTR void VKAPI_CALL BindVertex(VkCommandBuffer cmd, uint32_t first,
+                    uint32_t count, const VkBuffer* buffers, const VkDeviceSize* offsets) {
+                auto& p=Probe();
+                // The fixture's dedicated first offset filters out overlay/FSR work.
+                if (count && offsets[0]==184)
+                    p.vertex_calls.push_back({first,count,count>1 ? offsets[1] : 0,
+                                              count>1 && buffers[0] && buffers[0]==buffers[1]});
+                p.bind_vertex(cmd,first,count,buffers,offsets);
+            }
             static VKAPI_ATTR void VKAPI_CALL PushConstants(VkCommandBuffer cmd, VkPipelineLayout layout,
                                                             VkShaderStageFlags stages, uint32_t offset,
                                                             uint32_t size, const void* value) {
@@ -67,6 +84,10 @@
                 if (std::string_view{name}=="vkCmdBindIndexBuffer" && std::getenv("DOT_TEST_INDEX_BINDING")) {
                     p.bind_index=reinterpret_cast<PFN_vkCmdBindIndexBuffer>(real);
                     return reinterpret_cast<PFN_vkVoidFunction>(BindIndex);
+                }
+                if (std::string_view{name}=="vkCmdBindVertexBuffers" && std::getenv("DOT_TEST_VERTEX_BINDING")) {
+                    p.bind_vertex=reinterpret_cast<PFN_vkCmdBindVertexBuffers>(real);
+                    return reinterpret_cast<PFN_vkVoidFunction>(BindVertex);
                 }
                 if (std::string_view{name}=="vkCmdPushConstants" && std::getenv("DOT_TEST_PUSH_CONSTANTS")) {
                     p.push_constants=reinterpret_cast<PFN_vkCmdPushConstants>(real);
@@ -154,6 +175,15 @@
                 if (p.constant_calls[i]!=expected[i%5]) return 78;
             }
             std::fprintf(stderr,"DOT_PUSH_PROBE writes=%zu\n",p.constant_calls.size());
+        }
+        if (std::getenv("DOT_TEST_VERTEX_BINDING")) {
+            using VertexBind = FixtureSurface::PoolProbe::VertexBind;
+            constexpr VertexBind expected[] = {{0,2,192,true},{0,2,200,true},{0,2,192,true}};
+            if (p.vertex_calls.size()!=24) return 79;
+            for (std::size_t i=0;i<p.vertex_calls.size();++i) {
+                if (p.vertex_calls[i]!=expected[i%3]) return 80;
+            }
+            std::fprintf(stderr,"DOT_VERTEX_PROBE binds=%zu\n",p.vertex_calls.size());
         }
         if (p.created!=2) return 72;
         if (std::getenv("KARTRECOMP_NATIVE_FSR_FLIGHT_SETS")) {
