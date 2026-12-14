@@ -73,6 +73,31 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(p["candidate"]["median_ms"], 22)
         self.assertEqual(p["delta_candidate_minus_baseline_ms"]["p95_ms"], 6)
 
+    def test_trailing_stall_is_reported_separately_from_matched_frame_stats(self):
+        a, b = self.qpc_inputs()
+        lines = a.read_text().splitlines()
+        start = int(lines[1].split(",")[2])
+        inside = [r for r in lines[1:] if int(r.split(",")[2]) <= start + ab.NS]
+        last_frame, _, last, pid = map(int, inside[-1].split(","))
+        next_row = f"{last_frame + 1},240,{last + 240_000_000},{pid}"
+        a.write_text("\n".join([lines[0], *inside, next_row]) + "\n")
+        pair = ab.compare_present(self.a, self.b, a, b, 40, 90, ab.NS, 3 * Q)
+        frames = pair["present"]["baseline"]
+        self.assertEqual(frames["last_frame"], last_frame)
+        self.assertEqual(frames["max_complete_interval_ms"], 55)
+        self.assertEqual(frames["over_50_ms"]["intervals"], 1)
+        self.assertEqual(frames["trailing_partial_interval"], {
+            "ending_frame": last_frame + 1, "recorded_interval_ms": 240,
+            "inside_window_ms": (start + ab.NS - last) / 1e6,
+        })
+
+    def test_interval_starting_at_exact_cutoff_does_not_overlap(self):
+        a, _ = self.qpc_inputs()
+        _, _, frames = ab.present_window(a, 40, 4 * 16_000_000)
+        self.assertEqual(frames["last_frame"], 44)
+        self.assertEqual(frames["intervals"], 4)
+        self.assertIsNone(frames["trailing_partial_interval"])
+
     def test_qpc_rejects_wrong_process_clock_and_shifted_timestamp(self):
         a, b = self.qpc_inputs()
         rows = list(ab.capture_rows(self.b))

@@ -104,7 +104,8 @@ def present_window(path, first_frame, span, *, texture_budget=None):
                 if frame != prior[0] + 1 or stamp <= prior[1] or current_pid != pid:
                     raise ValueError(f"{path.name}: present gap, restart or PID mismatch")
                 if stamp > start + span:
-                    if start + span - prior[1] > max(NS // 10, min(NS // 4, span // 4)):
+                    overlap_ns = start + span - prior[1]
+                    if overlap_ns > max(NS // 10, min(NS // 4, span // 4)):
                         raise ValueError(f"{path.name}: insufficient present coverage near end")
                     if len(times) < 3:
                         raise ValueError(f"{path.name}: fewer than three complete present intervals")
@@ -112,6 +113,14 @@ def present_window(path, first_frame, span, *, texture_budget=None):
                     result = {
                         "first_frame": first_frame, "last_frame": prior[0], "intervals": len(times),
                         "median_ms": median(times),
+                        "max_complete_interval_ms": ordered[-1],
+                        # Do not dilute matched statistics with a frame that extends past the endpoint.
+                        # Its overlap can still be a stall seen by the player before the endpoint.
+                        "trailing_partial_interval": {
+                            "ending_frame": frame,
+                            "recorded_interval_ms": dt,
+                            "inside_window_ms": overlap_ns / 1e6,
+                        } if overlap_ns else None,
                         "p95_ms": ordered[(95 * len(times) + 99) // 100 - 1],
                         "p99_ms": ordered[(99 * len(times) + 99) // 100 - 1],
                         "slower_than_30hz": slow_intervals(times, 1000 / 30),
@@ -164,7 +173,8 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
             key: round(frames_b[key] - frames_a[key], 6)
             for key in ("median_ms", "p95_ms", "p99_ms")
         },
-        "note": "Native queue-present returns, not display scanout; verify the same race marker in both runs.",
+        "note": ("Native queue-present returns, not display scanout. Boundary intervals are separate "
+                 "from matched statistics; verify the same race marker in both runs."),
     }
     return result
 
