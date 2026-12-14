@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare manually matched Windows process-resource capture windows."""
+"""Compare matched Windows resource windows, optionally anchored to present frames."""
 
 import argparse
+import csv
 import json
 import math
 from pathlib import Path
@@ -38,6 +39,85 @@ def capture_rows(path):
                 raise ValueError(f"{path.name}:{i}: {exc}") from exc
             previous = row
             yield row
+
+
+def present_window(path, first_frame, span):
+    """Use intervals with both endpoints inside the QPC window."""
+    with path.open(encoding="utf-8", newline="") as file:
+        reader = csv.DictReader(file)
+        if not {"frame", "interval_ms", "monotonic_ns", "pid"} <= set(reader.fieldnames or ()):
+            raise ValueError(f"{path.name}: incompatible present CSV")
+        start = prior = pid = None
+        times = []
+        for r in reader:
+            try:
+                frame, stamp, current_pid = (int(r[k]) for k in ("frame", "monotonic_ns", "pid"))
+                dt = float(r["interval_ms"])
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"{path.name}: malformed present row") from exc
+            if frame < first_frame and start is None:
+                continue
+            if stamp <= 0 or not 0 < current_pid <= 0xffffffff or not math.isfinite(dt) or dt <= 0:
+                raise ValueError(f"{path.name}: missing or invalid present timestamp, PID or interval")
+            if start is None:
+                if frame != first_frame:
+                    break
+                start, pid = stamp, current_pid
+            else:
+                if frame != prior[0] + 1 or stamp <= prior[1] or current_pid != pid:
+                    raise ValueError(f"{path.name}: present gap, restart or PID mismatch")
+                if stamp > start + span:
+                    if start + span - prior[1] > max(NS // 10, min(NS // 4, span // 4)):
+                        raise ValueError(f"{path.name}: insufficient present coverage near end")
+                    if len(times) < 3:
+                        raise ValueError(f"{path.name}: fewer than three complete present intervals")
+                    ordered = sorted(times)
+                    return pid, start, {
+                        "first_frame": first_frame, "last_frame": prior[0], "intervals": len(times),
+                        "median_ms": median(times),
+                        "p95_ms": ordered[(95 * len(times) + 99) // 100 - 1],
+                        "p99_ms": ordered[(99 * len(times) + 99) // 100 - 1],
+                    }
+                times.append(dt)
+            prior = frame, stamp
+    raise ValueError(f"{path.name}: selected start frame or end coverage is missing")
+
+
+def resource_origin(path, pid):
+    origin = None
+    for r in capture_rows(path):
+        stamp = r.get("monotonic_ns")
+        if (r.get("clock") != "windows-qpc" or type(r.get("pid")) is not int
+                or r["pid"] != pid or type(stamp) is not int or stamp <= 0):
+            raise ValueError(f"{path.name}: resource trace has a different PID or no Windows QPC stamp")
+        start = stamp - r["elapsed_ns"]
+        if start <= 0 or (origin is not None and origin != start):
+            raise ValueError(f"{path.name}: resource QPC and elapsed clocks disagree")
+        origin = start
+    if origin is None:
+        raise ValueError(f"{path.name}: empty resource capture")
+    return origin
+
+
+def compare_present(baseline, candidate, present_a, present_b, first_a, first_b, span, gap):
+    if present_a.samefile(present_b):
+        raise ValueError("baseline and candidate must be independent present files")
+    pid_a, stamp_a, frames_a = present_window(present_a, first_a, span)
+    pid_b, stamp_b, frames_b = present_window(present_b, first_b, span)
+    start_a = stamp_a - resource_origin(baseline, pid_a)
+    start_b = stamp_b - resource_origin(candidate, pid_b)
+    if min(start_a, start_b) < 0:
+        raise ValueError("start the resource sampler before the selected first frame")
+    result = compare(baseline, candidate, start_a, start_b, span, gap)
+    result["present"] = {
+        "baseline": frames_a, "candidate": frames_b,
+        "delta_candidate_minus_baseline_ms": {
+            key: round(frames_b[key] - frames_a[key], 6)
+            for key in ("median_ms", "p95_ms", "p99_ms")
+        },
+        "note": "Native queue-present returns, not display scanout; verify the same race marker in both runs.",
+    }
+    return result
 
 
 def summarize(path, start, span, max_gap):
@@ -103,16 +183,32 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("baseline", type=Path)
     p.add_argument("candidate", type=Path)
-    p.add_argument("--baseline-start", type=seconds, required=True)
-    p.add_argument("--candidate-start", type=seconds, required=True)
+    p.add_argument("--baseline-start", type=seconds)
+    p.add_argument("--candidate-start", type=seconds)
     p.add_argument("--duration", type=seconds, required=True)
     p.add_argument("--max-gap", type=seconds, default=750_000_000)
+    p.add_argument("--baseline-present", type=Path)
+    p.add_argument("--candidate-present", type=Path)
+    p.add_argument("--baseline-first-frame", type=int)
+    p.add_argument("--candidate-first-frame", type=int)
     args = p.parse_args()
     if not args.duration or not args.max_gap:
         p.error("--duration and --max-gap must be positive")
+    timing = (args.baseline_start, args.candidate_start)
+    frames = (args.baseline_present, args.candidate_present,
+              args.baseline_first_frame, args.candidate_first_frame)
+    by_frame = any(v is not None for v in frames)
+    if by_frame:
+        if (any(v is None for v in frames) or any(v is not None for v in timing)
+                or min(frames[2:]) < 0):
+            p.error("provide both present CSVs and nonnegative first frames instead of elapsed starts")
+    elif any(v is None for v in timing):
+        p.error("provide both elapsed starts or both present CSVs and first frames")
     try:
-        result = compare(args.baseline, args.candidate, args.baseline_start, args.candidate_start,
-                         args.duration, args.max_gap)
+        if by_frame:
+            result = compare_present(args.baseline, args.candidate, *frames, args.duration, args.max_gap)
+        else:
+            result = compare(args.baseline, args.candidate, *timing, args.duration, args.max_gap)
     except (OSError, ValueError) as exc:
         print(f"Comparison refused: {exc}", file=sys.stderr)
         return 1

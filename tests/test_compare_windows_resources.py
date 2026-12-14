@@ -37,6 +37,73 @@ class ResourcePairTests(unittest.TestCase):
     def write(path, rows):
         path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
 
+    def qpc_inputs(self):
+        present_a = self.a.with_suffix(".csv")
+        present_b = self.b.with_suffix(".csv")
+        for log, present, pid, origin, offset, frame, default in (
+            (self.a, present_a, 12, 17 * ab.NS, Q, 40, 16),
+            (self.b, present_b, 32, 98 * ab.NS, 3 * Q, 90, 22),
+        ):
+            rows = self.make(range(0, 3 * ab.NS, Q), read=4_000_000)
+            for row in rows:
+                row.update(clock="windows-qpc", pid=pid, monotonic_ns=origin + row["elapsed_ns"])
+            self.write(log, rows)
+            start = origin + offset
+            stamp = start
+            csv = ["frame,interval_ms,monotonic_ns,pid", f"{frame},999,{stamp},{pid}"]
+            for j in range(1, 80):
+                interval = 55 if j == 5 else default
+                stamp += interval * 1_000_000
+                csv.append(f"{frame+j},{interval},{stamp},{pid}")
+            present.write_text("\n".join(csv) + "\n", encoding="utf-8")
+        return present_a, present_b
+
+    def test_qpc_cli_aligns_different_origins_and_excludes_first_interval(self):
+        a, b = self.qpc_inputs()
+        run = subprocess.run([sys.executable, SCRIPT, self.a, self.b,
+                              "--baseline-present", a, "--candidate-present", b,
+                              "--baseline-first-frame", "40", "--candidate-first-frame", "90",
+                              "--duration", "1"], capture_output=True, text=True, check=True)
+        r = json.loads(run.stdout)
+        self.assertEqual(r["baseline"]["start_s"], 0.25)
+        self.assertEqual(r["candidate"]["start_s"], 0.75)
+        self.assertEqual(r["baseline"]["samples"], 3)
+        p = r["present"]
+        self.assertEqual(p["baseline"]["p99_ms"], 55)
+        self.assertEqual(p["candidate"]["median_ms"], 22)
+        self.assertEqual(p["delta_candidate_minus_baseline_ms"]["p95_ms"], 6)
+
+    def test_qpc_rejects_wrong_process_clock_and_shifted_timestamp(self):
+        a, b = self.qpc_inputs()
+        rows = list(ab.capture_rows(self.b))
+        original = rows[2].copy()
+        for field, value, reason in (
+            ("pid", 12, "different PID"), ("clock", "other", "no Windows QPC"),
+            ("monotonic_ns", original["monotonic_ns"]+1, "clocks disagree"),
+        ):
+            with self.subTest(field=field):
+                rows[2] = {**original, field: value}
+                self.write(self.b, rows)
+                with self.assertRaisesRegex(ValueError, reason):
+                    ab.compare_present(self.a, self.b, a, b, 40, 90, ab.NS, 3*Q)
+
+    def test_qpc_rejects_frame_gap_truncated_csv_and_duplicate_files(self):
+        a, b = self.qpc_inputs()
+        with self.assertRaisesRegex(ValueError, "independent present"):
+            ab.compare_present(self.a, self.b, a, a, 40, 90, ab.NS, 3*Q)
+        lines = a.read_text().splitlines(keepends=True)
+        a.write_text("".join(lines[:5] + lines[6:]))
+        with self.assertRaisesRegex(ValueError, "present gap"):
+            ab.present_window(a, 40, ab.NS)
+        late = lines[14].split(",")
+        late[2] = str(int(late[2]) + 2 * ab.NS)
+        a.write_text("".join(lines[:14]) + ",".join(late))
+        with self.assertRaisesRegex(ValueError, "coverage near end"):
+            ab.present_window(a, 40, ab.NS)
+        a.write_text("".join(lines[:14]))
+        with self.assertRaisesRegex(ValueError, "end coverage"):
+            ab.present_window(a, 40, ab.NS)
+
     def test_matched_windows_and_distinct_memory_counters(self):
         self.write(self.a, self.make(range(0, 3 * ab.NS, Q)))
         self.write(self.b, self.make(range(0, 4 * ab.NS, Q), ram=64, commit=520, cores=2))

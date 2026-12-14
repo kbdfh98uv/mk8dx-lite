@@ -70,3 +70,20 @@ For the texture-preload test, change only `KARTRECOMP_NATIVE_TEX_BATCH_MIB`
 (unset versus `32`) with preload active. Compare course entry and steady
 racing separately, check texture timing visually, and report frame pacing
 and available GPU counters from their separate traces, not from this tool.
+
+## Anchor both reports to the same track event
+
+With matching QPC resource and present logs, identify the frame showing the
+same track event in each run. The numbers need not match. Start the resource
+sampler before that event and record past the entire window:
+
+```powershell
+py tools/compare-windows-resources.py baseline.jsonl candidate.jsonl --baseline-present base.csv --candidate-present cand.csv --baseline-first-frame 340 --candidate-first-frame 420 --duration 15
+```
+
+The `present` section adds median, p95 and p99 queue-present intervals for each
+run. The first frame's interval is excluded because it started before the
+selection. A missing end, skipped frame inside the selection, inconsistent
+clock, different PID, or weak resource coverage prevents the comparison.
+The timestamps align CPU and RAM with the chosen frames; they don't establish
+what caused a stall. The full Windows capture still needs a live test.
