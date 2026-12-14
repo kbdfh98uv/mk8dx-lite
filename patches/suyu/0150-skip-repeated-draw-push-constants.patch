@@ -1,0 +1,134 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index f356326..0aa6c63 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1357,6 +1357,29 @@ constexpr u64 kStorageDescriptorBase = 0x110;
+ constexpr u32 kPushSize = static_cast<u32>(sizeof(Shader::Backend::SPIRV::RescalingLayout) +
+                                            sizeof(Shader::Backend::SPIRV::RenderAreaLayout));
+ static_assert(kPushSize == 48, "tools/mv-shaders/objmv.frag puts its push constants at offset 48");
++
++// Retain the exact ordinary-draw payload only within one recording. A layout
++// change or any other push-constant write is a conservative cache miss.
++struct DrawPushState {
++    using Payload = std::array<u8, kPushSize>;
++
++    bool Update(VkPipelineLayout layout, const Payload& value) {
++        if (valid && layout == previous_layout &&
++            std::memcmp(value.data(), previous.data(), value.size()) == 0) return false;
++        previous = value;
++        previous_layout = layout;
++        valid = true;
++        return true;
++    }
++
++    void Invalidate() { valid = false; }
++
++private:
++    Payload previous{};
++    VkPipelineLayout previous_layout{};
++    bool valid{};
++};
++
+ /// Object-motion fragment shader's own push constants (after the game's kPushSize bytes).
+ struct ObjMvPush {
+     float viewport[4];
+@@ -6293,8 +6316,7 @@ private:
+         const float area[4] = {static_cast<float>(render_width), static_cast<float>(render_height),
+                                0.0f, 0.0f};
+         std::memcpy(push.data() + sizeof(Shader::Backend::SPIRV::RescalingLayout), area, sizeof(area));
+-        vk.vkCmdPushConstants(cmd, prog->layout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, kPushSize,
+-                              push.data());
++        PushDrawConstants(prog->layout, push);
+         // The game sets NVN window origin mode 1 (upper-left) and the Switch presents its
+         // window buffer with no transform (checked on the emulated path: transform 0).
+         // Vulkan maps NDC y=-1 to row 0, so flip with a negative-height viewport.
+@@ -9029,7 +9051,7 @@ private:
+             std::array<u8, kPushSize + sizeof(ObjMvPush)> push{};
+             std::memcpy(push.data(), d.push_data.data(), kPushSize);
+             std::memcpy(push.data() + kPushSize, &op, sizeof(op));
+-            vk.vkCmdPushConstants(cmd, d.layout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, static_cast<u32>(push.size()), push.data());
++            WriteOtherPushConstants(d.layout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, static_cast<u32>(push.size()), push.data());
+             vk.vkCmdSetViewport(cmd, 0, 1, &d.vp);
+             vk.vkCmdSetScissor(cmd, 0, 1, &d.sc);
+             vk.vkCmdSetDepthBias(cmd, d.bias[0], d.bias[1], d.bias[2]);
+@@ -9179,7 +9201,7 @@ private:
+         vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, mv_queries, flight * 2);
+         vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mv_pipe);
+         vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mv_layout, 0, 1, &mv_set, 0, nullptr);
+-        vk.vkCmdPushConstants(cmd, mv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
++        WriteOtherPushConstants(mv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+         vk.vkCmdDispatch(cmd, (low->width + 7) / 8, (low->height + 7) / 8, 1);
+         vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, mv_queries, flight * 2 + 1);
+         flights[flight].mv_pending = true;
+@@ -9305,7 +9327,7 @@ private:
+         vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sharpen_layout, 0, 1, &sharpen_set, 0, nullptr);
+         const struct { int32_t size[2]; float strength; float pad; } push{{static_cast<int32_t>(up->width), static_cast<int32_t>(up->height)},
+                                                                        strength, 0.0f};
+-        vk.vkCmdPushConstants(cmd, sharpen_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
++        WriteOtherPushConstants(sharpen_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+         vk.vkCmdDispatch(cmd, (up->width + 7) / 8, (up->height + 7) / 8, 1);
+         MemoryBarrier();
+         VkImageCopy copy{};
+@@ -9555,7 +9577,7 @@ private:
+         vk.vkCmdSetViewport(cmd, 0, 1, &vp);
+         vk.vkCmdSetScissor(cmd, 0, 1, &sc);
+         vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fsr_layout, 0, 1, &set, 0, nullptr);
+-        vk.vkCmdPushConstants(cmd, fsr_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64, constants);
++        WriteOtherPushConstants(fsr_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64, constants);
+         vk.vkCmdDraw(cmd, 3, 1, 0, 0);
+         last_draw_pipeline = VK_NULL_HANDLE;
+         vk.vkCmdEndRendering(cmd);
+@@ -10236,7 +10258,7 @@ private:
+         const struct { int32_t size[2]; float render[2]; float t; float mode; float pad[2]; } push{
+             {static_cast<int32_t>(win_img->width), static_cast<int32_t>(win_img->height)},
+             {static_cast<float>(up_motion.width), static_cast<float>(up_motion.height)}, t, fg_last_mode, {0, 0}};
+-        vk.vkCmdPushConstants(cmd, fg_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
++        WriteOtherPushConstants(fg_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+         vk.vkCmdDispatch(cmd, (win_img->width + 7) / 8, (win_img->height + 7) / 8, 1);
+         MemoryBarrier();
+     }
+@@ -10527,7 +10549,7 @@ private:
+         const float push[8] = {px, py, pw, ph,
+                                overlay->HdrPaperNits(), std::max(overlay->HdrPeakNits(), overlay->HdrPaperNits()),
+                                mask_ok ? mask_mode : 0.0f, hdr_expand};
+-        vk.vkCmdPushConstants(cmd, hdr_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, push);
++        WriteOtherPushConstants(hdr_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, push);
+         vk.vkCmdDraw(cmd, 3, 1, 0, 0);
+         last_draw_pipeline = VK_NULL_HANDLE;
+         vk.vkCmdEndRendering(cmd);
+@@ -10622,9 +10644,9 @@ private:
+         vk.vkCmdSetScissor(cmd, 0, 1, &sc);
+         vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ov_layout, 0, 1, &ov_set, 0, nullptr);
+         const float screen[2] = {static_cast<float>(extent.width), static_cast<float>(extent.height)};
+-        vk.vkCmdPushConstants(cmd, ov_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 8, screen);
++        WriteOtherPushConstants(ov_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 8, screen);
+         const float paper = hdr_active ? overlay->HdrPaperNits() : 0.0f;
+-        vk.vkCmdPushConstants(cmd, ov_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 8, 4, &paper);
++        WriteOtherPushConstants(ov_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 8, 4, &paper);
+         const VkDeviceSize voff = *off;
+         vk.vkCmdBindVertexBuffers(cmd, 0, 1, &ring, &voff);
+         vk.vkCmdDraw(cmd, static_cast<u32>(overlay_quads.size() * 6), 1, 0, 0);
+@@ -11867,7 +11889,23 @@ private:
+     VkQueue queue_handle = VK_NULL_HANDLE;
+     VkCommandPool pool = VK_NULL_HANDLE;
+     VkCommandBuffer cmd = VK_NULL_HANDLE;
++    void PushDrawConstants(VkPipelineLayout layout, const DrawPushState::Payload& value) {
++        if (draw_push_state.Update(layout, value)) {
++            vk.vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, kPushSize,
++                                  value.data());
++        }
++    }
++
++    void WriteOtherPushConstants(VkPipelineLayout layout, VkShaderStageFlags stages,
++                                 u32 offset, u32 size, const void* value) {
++        draw_push_state.Invalidate();
++        vk.vkCmdPushConstants(cmd, layout, stages, offset, size, value);
++    }
++
++    DrawPushState draw_push_state;
++
+     void BeginDrawRecording(const VkCommandBufferBeginInfo& info) {
++        draw_push_state.Invalidate();
+         draw_index_binding.Invalidate();
+         vk.vkBeginCommandBuffer(cmd, &info);
+     }
