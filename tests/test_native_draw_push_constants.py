@@ -16,7 +16,10 @@ assert s.count("BeginDrawRecording(bi);") == 4
 assert "vkCmdPushConstants2" not in s and "vkCmdExecuteCommands" not in s
 assert "PushDrawConstants(prog->layout, push);" in s
 struct = re.search(r"struct DrawPushState \{.*?\n\};", s, re.S)[0]
-wrap = s[s.index("    void PushDrawConstants("):s.index("    void BindDrawIndexBuffer(")]
+wrap = "\n".join(
+    re.search(r"    void " + name + r"\(.*?^    \}", s, re.M | re.S)[0]
+    for name in ("PushDrawConstants", "WriteOtherPushConstants", "BeginDrawRecording")
+) + "\n    DrawPushState draw_push_state;\n"
 code = r'''
 #include <array>
 #include <cassert>
@@ -52,7 +55,7 @@ struct Driver {
 struct Renderer {
     Driver vk;
     int cmd = 7;
-    struct { void Invalidate() {} } draw_index_binding;
+    struct { void Invalidate() {} } draw_index_binding, draw_vertex_binding;
 ''' + wrap + r'''
 };
 

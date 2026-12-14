@@ -1,0 +1,88 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index 0aa6c63..abc7adb 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1199,6 +1199,34 @@ static u32 HighestIndex16(const u8* bytes, size_t count) {
+     return highest;
+ }
+ 
++// All native vertex binds start at binding zero. A matching prefix needs
++// no rewrite; trailing bindings are not changed by a shorter Vulkan bind.
++struct DrawVertexBinding {
++    bool Update(u32 count, const VkBuffer* buffers, const VkDeviceSize* offsets) {
++        if (!count) return false;
++        if (count > previous_buffers.size()) {
++            Invalidate();
++            return true;
++        }
++        if (count <= previous_count &&
++            std::equal(offsets, offsets + count, previous_offsets.begin()) &&
++            std::equal(buffers, buffers + count, previous_buffers.begin())) {
++            return false;
++        }
++        std::copy_n(offsets, count, previous_offsets.begin());
++        std::copy_n(buffers, count, previous_buffers.begin());
++        previous_count = count;
++        return true;
++    }
++
++    void Invalidate() { previous_count = 0; }
++
++private:
++    std::array<VkBuffer, 16> previous_buffers{};
++    std::array<VkDeviceSize, 16> previous_offsets{};
++    u32 previous_count{};
++};
++
+ // Index bindings are recording-local and independent of the graphics pipeline.
+ struct DrawIndexBinding {
+     bool Update(VkBuffer buffer, VkDeviceSize offset, VkIndexType type) {
+@@ -6404,8 +6432,8 @@ private:
+                         st.blend_color[2], st.blend_color[3]);
+         }
+         if (!vb_buffers.empty()) {
+-            vk.vkCmdBindVertexBuffers(cmd, 0, static_cast<u32>(vb_buffers.size()), vb_buffers.data(),
+-                                      vb_offsets.data());
++            BindDrawVertexBuffers(static_cast<u32>(vb_buffers.size()), vb_buffers.data(),
++                                  vb_offsets.data());
+         }
+         if (indexed) {
+             BindDrawIndexBuffer(ring, index_offset, vk_index);
+@@ -9056,7 +9084,7 @@ private:
+             vk.vkCmdSetScissor(cmd, 0, 1, &d.sc);
+             vk.vkCmdSetDepthBias(cmd, d.bias[0], d.bias[1], d.bias[2]);
+             if (d.vb_count) {
+-                vk.vkCmdBindVertexBuffers(cmd, 0, d.vb_count, objmv_vb.data() + d.vb_first, objmv_vb_off.data() + d.vb_first);
++                BindDrawVertexBuffers(d.vb_count, objmv_vb.data() + d.vb_first, objmv_vb_off.data() + d.vb_first);
+             }
+             const VkDeviceSize xoff = used * 16, xsize = need * 16;
+             objmv_bind_xfb(cmd, 0, 1, &objmv_buffers[cur].buffer, &xoff, &xsize);
+@@ -10648,7 +10676,7 @@ private:
+         const float paper = hdr_active ? overlay->HdrPaperNits() : 0.0f;
+         WriteOtherPushConstants(ov_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 8, 4, &paper);
+         const VkDeviceSize voff = *off;
+-        vk.vkCmdBindVertexBuffers(cmd, 0, 1, &ring, &voff);
++        BindDrawVertexBuffers(1, &ring, &voff);
+         vk.vkCmdDraw(cmd, static_cast<u32>(overlay_quads.size() * 6), 1, 0, 0);
+         last_draw_pipeline = VK_NULL_HANDLE;
+         vk.vkCmdEndRendering(cmd);
+@@ -11906,10 +11934,19 @@ private:
+ 
+     void BeginDrawRecording(const VkCommandBufferBeginInfo& info) {
+         draw_push_state.Invalidate();
++        draw_vertex_binding.Invalidate();
+         draw_index_binding.Invalidate();
+         vk.vkBeginCommandBuffer(cmd, &info);
+     }
+ 
++    void BindDrawVertexBuffers(u32 count, const VkBuffer* buffers, const VkDeviceSize* offsets) {
++        if (draw_vertex_binding.Update(count, buffers, offsets)) {
++            vk.vkCmdBindVertexBuffers(cmd, 0, count, buffers, offsets);
++        }
++    }
++
++    DrawVertexBinding draw_vertex_binding;
++
+     void BindDrawIndexBuffer(VkBuffer buffer, VkDeviceSize offset, VkIndexType type) {
+         if (draw_index_binding.Update(buffer, offset, type)) {
+             vk.vkCmdBindIndexBuffer(cmd, buffer, offset, type);
