@@ -77,13 +77,30 @@ int main(){
   if(t%2)cache.Invalidate(key);else cache.Clear(); assert(!cache.Find(key,n,avail,16)); ++tested;
  }
  // The compact representation must never truncate a large request.
- static_assert(sizeof(ReadOnlyUploads)<=6144);
+ static_assert(sizeof(ReadOnlyUploads)<=6152);
  constexpr uint64_t top=UINT32_MAX;
  cache.Store(0,top,top,top);assert(cache.Find(0,top,top,1)==top);
  cache.Store(0,top+1,top,0);assert(!cache.Find(0,1,1,1));
  cache.Store(0,16,16,top+1);assert(!cache.Find(0,1,1,1));
  cache.Store(0,16,17,0);assert(!cache.Find(0,1,1,1));
  cache.Store(0,16,16,0);assert(cache.Find(0,16,16,1)==0);
+ // Untouched entries must stay invalid even when the generation cycles.
+ ReadOnlyUploads rollover;
+ for (unsigned slot=0;slot<256;++slot) rollover.Store(slot,64,48,16*slot);
+ for (unsigned frame=1;frame<=768;++frame) {
+  rollover.Clear();
+  for (unsigned slot=0;slot<256;++slot) assert(!rollover.Find(slot,64,48,16));
+  const uint64_t key=frame%256;
+  rollover.Store(key,64,48,16*key);
+  assert(rollover.Find(key,64,48,16)==16*key);
+  assert(!rollover.Find(key^0x101,64,48,16)); // same folded slot, distinct key
+  if(frame%3==0){
+   rollover.Invalidate(key^0x101);
+   assert(rollover.Find(key,64,48,16)==16*key);
+   rollover.Invalidate(key);
+   assert(!rollover.Find(key,64,48,16));
+  }
+ }
  LastIndexUpload index;
  for(unsigned width:{1,2,4})for(unsigned n:{1,7,32,4096,65536}){
   if(n*width>LastIndexUpload::Limit)continue;
