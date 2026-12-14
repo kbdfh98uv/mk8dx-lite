@@ -58,6 +58,24 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual([r["elapsed_ns"] for r in rows], [200_000_000, 700_000_000])
         self.assertEqual([r["read_wall_ns"] for r in rows], [400_000_000] * 2)
 
+    def test_qpc_midpoints_keep_pid_and_original_elapsed_grid(self):
+        clock, source = FakeClock(), Mock()
+        clock.now = 12_000_000_000
+
+        def read():
+            clock.sleep(0.04)
+            return {}
+
+        source.read.side_effect = read
+        buf = io.StringIO()
+        self.assertEqual(metrics.capture(source, buf, 500_000_000, 250_000_000,
+                                        clock=clock.clock, sleep=clock.sleep,
+                                        cpu_clock=clock.clock, qpc_pid=42), 2)
+        rows = [json.loads(line) for line in buf.getvalue().splitlines()]
+        self.assertEqual([r["elapsed_ns"] for r in rows], [20_000_000, 270_000_000])
+        self.assertEqual([r["monotonic_ns"] for r in rows], [12_020_000_000, 12_270_000_000])
+        self.assertEqual([(r["pid"], r["clock"]) for r in rows], [(42, "windows-qpc")] * 2)
+
     def test_exit_is_not_zero_measurement(self):
         source = Mock()
         source.read.side_effect = [{"private_commit_bytes": 5}, None]
@@ -117,15 +135,69 @@ class ApiTests(unittest.TestCase):
         self.api.K32GetProcessMemoryInfo.assert_not_called()
 
 
+class QpcTests(unittest.TestCase):
+    def test_floor_conversion_and_frequency_cached(self):
+        api = Mock()
+        frequency = 3_579_545
+        ticks = iter([8_000_000_000_003, 8_000_000_000_004])
+
+        def rate(out):
+            out._obj.value = frequency
+            return True
+
+        def next_stamp(out):
+            out._obj.value = next(ticks)
+            return True
+
+        api.QueryPerformanceFrequency.side_effect = rate
+        api.QueryPerformanceCounter.side_effect = next_stamp
+        clock = metrics.QpcClock(api)
+        self.assertEqual(clock(), 8_000_000_000_003 * 1_000_000_000 // frequency)
+        self.assertEqual(clock(), 8_000_000_000_004 * 1_000_000_000 // frequency)
+        api.QueryPerformanceFrequency.assert_called_once()
+
+    def test_failed_or_invalid_clock_is_not_published(self):
+        api = Mock()
+        api.QueryPerformanceFrequency.return_value = False
+        with patch.object(C, "WinError", return_value=OSError("counter failed"), create=True):
+            with self.assertRaisesRegex(OSError, "counter failed"):
+                metrics.QpcClock(api)
+            api.QueryPerformanceFrequency.return_value = True
+            with self.assertRaisesRegex(OSError, "frequency is invalid"):
+                metrics.QpcClock(api)
+
+            def rate(out):
+                out._obj.value = 10_000_000
+                return True
+
+            api.QueryPerformanceFrequency.side_effect = rate
+            clock = metrics.QpcClock(api)
+            api.QueryPerformanceCounter.return_value = False
+            with self.assertRaisesRegex(OSError, "counter failed"):
+                clock()
+            api.QueryPerformanceCounter.return_value = True
+            with self.assertRaisesRegex(OSError, "counter is invalid"):
+                clock()
+
+
 @unittest.skipUnless(sys.platform == "win32" and C.sizeof(C.c_void_p) == 8,
                      "64-bit Windows-only live counter smoke test")
 class WindowsTests(unittest.TestCase):
     def test_capture_current_process(self):
         import os
-        with metrics.Process(os.getpid(), C.WinDLL("kernel32.dll", use_last_error=True)) as process:
+        pid = os.getpid()
+        api = C.WinDLL("kernel32.dll", use_last_error=True)
+        clock = metrics.QpcClock(api)
+        before = clock()
+        with metrics.Process(pid, api) as process:
             buf = io.StringIO()
-            self.assertGreater(metrics.capture(process, buf, 80_000_000, 100_000_000), 0)
+            self.assertGreater(metrics.capture(process, buf, 80_000_000, 100_000_000,
+                                               clock=clock, qpc_pid=pid), 0)
             row = json.loads(buf.getvalue().splitlines()[0])
+            self.assertEqual(row["pid"], pid)
+            self.assertEqual(row["clock"], "windows-qpc")
+            self.assertLessEqual(before, row["monotonic_ns"])
+            self.assertLessEqual(row["monotonic_ns"], clock())
             self.assertGreater(row["working_set_bytes"], 0)
             self.assertGreater(row["private_commit_bytes"], 0)
             self.assertGreaterEqual(row["peak_working_set_bytes"], row["working_set_bytes"])

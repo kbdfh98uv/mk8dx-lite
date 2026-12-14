@@ -30,11 +30,20 @@ Each JSON line records:
   exclude serializing and writing JSON. A stalled read skips missed slots
   instead of producing a burst of backlog samples.
 
-There are no GPU or frame-pacing measurements here. Keep the engine's
-present-frame trace separately; do not assume the sampler and game clocks
-share an epoch or treat these samples as Linux PSS/swap. For a first
-Windows A/B, repeat matched route segments and inspect both sources before
-asserting a reduction in stutter.
+With the updated engine, set `KARTRECOMP_LOW_SPEC_PRESENT_CSV` to a fresh
+output filename before launching. The frame CSV's `monotonic_ns` and `pid`
+can be matched to those fields in the sampler rows labeled
+`clock=windows-qpc`. Both use the local Windows system's
+[performance counter](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps).
+Match only the **same run and process**; never compare absolute timestamps
+across machines, boots, or captures from separate runs. A zero/missing stamp
+or PID is not matchable. The sampler timestamp is the midpoint of the
+resource read, not the instant a counter changed. Keep the two files
+together and use the same capture settings in both A/B trials.
+
+The frame CSV measures native queue-present return times, not scanout or GPU
+execution. The sampler has no GPU counters, Linux PSS, or actual swap use.
+The combined data path still requires a live Windows check.
 
 ## Compare one pair of matched captures
 

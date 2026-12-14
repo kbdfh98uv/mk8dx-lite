@@ -1,0 +1,37 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index c261844..0c06d8b 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -90,4 +90,24 @@ namespace KartRecomp {
+ namespace {
+ 
++#ifdef _WIN32
++// Use the same explicit clock as the process sampler. No wall-clock epoch.
++u64 WindowsPresentClockNs() {
++    static const u64 frequency = [] {
++        LARGE_INTEGER value{};
++        return ::QueryPerformanceFrequency(&value) && value.QuadPart > 0 ? static_cast<u64>(value.QuadPart) : u64{0};
++    }();
++    LARGE_INTEGER tick{};
++    if (!frequency || !::QueryPerformanceCounter(&tick) || tick.QuadPart <= 0) return 0;
++    constexpr u64 billion = 1'000'000'000;
++    constexpr u64 max = ~u64{0};
++    const u64 ticks = static_cast<u64>(tick.QuadPart);
++    const u64 whole = ticks / frequency, rest = ticks % frequency;
++    if (rest > max / billion) return 0;
++    const u64 fraction = rest * billion / frequency;
++    if (whole > (max - fraction) / billion) return 0;
++    return whole * billion + fraction;
++}
++#endif
++
+ // ---- stall watchdog (Linux) ------------------------------------------------------------------------------------------------------
+ // A rare freeze at the start-up menu movies was never caught. When the game stops presenting frames for a long time, the log gets one
+@@ -11733,4 +11753,7 @@ private:
+                 pid = static_cast<u64>(getpid());
+             }
++#elif defined(_WIN32)
++            monotonic_ns = WindowsPresentClockNs();
++            if (monotonic_ns) pid = static_cast<u64>(::GetCurrentProcessId());
+ #endif
+             low_spec_present_log << fmt::format("{},{:.6f},{},{},{},{},{},{},{},{},{},{}\n",

@@ -36,6 +36,31 @@ class MemoryCounters(C.Structure):
     ]
 
 
+class QpcClock:
+    """Absolute Windows QPC nanoseconds; the renderer uses the same origin."""
+    def __init__(self, api):
+        signature = (C.POINTER(C.c_int64),)
+        rate = api.QueryPerformanceFrequency
+        self.counter = api.QueryPerformanceCounter
+        for function in (rate, self.counter):
+            function.argtypes = signature
+            function.restype = BOOL
+        value = C.c_int64()
+        if not rate(C.byref(value)):
+            raise C.WinError()
+        if value.value <= 0:
+            raise OSError("Windows performance counter frequency is invalid")
+        self.frequency = value.value
+        self.ticks = C.c_int64()
+
+    def __call__(self):
+        if not self.counter(C.byref(self.ticks)):
+            raise C.WinError()
+        if self.ticks.value <= 0:
+            raise OSError("Windows performance counter is invalid")
+        return self.ticks.value * 1_000_000_000 // self.frequency
+
+
 class Process:
     def __init__(self, pid, api):
         self.api = api
@@ -96,7 +121,7 @@ class Process:
 
 
 def capture(process, output, duration_ns, interval_ns, *, clock=time.perf_counter_ns,
-            cpu_clock=time.process_time_ns, sleep=time.sleep):
+            cpu_clock=time.process_time_ns, sleep=time.sleep, qpc_pid=None):
     """Return sample count; sample on a fixed grid without catching up missed slots."""
     started = clock()
     deadline = started + duration_ns
@@ -108,12 +133,15 @@ def capture(process, output, duration_ns, interval_ns, *, clock=time.perf_counte
         end = clock()
         if row is None:
             break
+        midpoint = (begin + end) // 2
         row.update({
             "schema": "windows-process-resources-v1",
-            "elapsed_ns": (begin + end) // 2 - started,
+            "elapsed_ns": midpoint - started,
             "read_wall_ns": end - begin,
             "read_cpu_ns": cpu_end - cpu_begin,
         })
+        if qpc_pid is not None:
+            row.update(pid=qpc_pid, monotonic_ns=midpoint, clock="windows-qpc")
         output.write(json.dumps(row, separators=(",", ":")) + "\n")
         count += 1
         now = clock()
@@ -141,8 +169,10 @@ def main():
         parser.error("requires 64-bit Python on Windows")
     try:
         api = C.WinDLL("kernel32.dll", use_last_error=True)
+        clock = QpcClock(api)
         with Process(args.pid, api) as process, args.output.open("x", encoding="utf-8") as file:
-            count = capture(process, file, int(args.seconds * 1e9), int(args.interval * 1e9))
+            count = capture(process, file, int(args.seconds * 1e9), int(args.interval * 1e9),
+                            clock=clock, qpc_pid=args.pid)
     except (OSError, KeyboardInterrupt) as exc:
         print(f"Capture stopped: {exc or 'interrupted'}", file=sys.stderr)
         return 1
