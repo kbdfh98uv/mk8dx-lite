@@ -1,0 +1,142 @@
+diff --git a/src/suyu_cmd/native_gpu/low_spec_uniform_shadows.h b/src/suyu_cmd/native_gpu/low_spec_uniform_shadows.h
+new file mode 100644
+index 0000000..92dc94d
+--- /dev/null
++++ b/src/suyu_cmd/native_gpu/low_spec_uniform_shadows.h
+@@ -0,0 +1,75 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++#include <optional>
++#include <vector>
++
++#include <ankerl/unordered_dense.h>
++
++namespace KartRecomp::LowSpec {
++
++// Shadow bytes are visible only in the frame that wrote them. Keep a bounded
++// amount of storage for small, frequently rewritten buffers across frames.
++class UniformShadows {
++public:
++    using Bytes = std::vector<std::uint8_t>;
++    static constexpr std::size_t ReuseSlots = 16;
++    static constexpr std::size_t ReuseCapacity = 16 * 1024;
++
++    const Bytes* Find(std::uint64_t address) const {
++        if (!index) return nullptr;
++        const auto it = index->find(address);
++        return it == index->end() ? nullptr : &slots[it->second];
++    }
++
++    Bytes& Get(std::uint64_t address) {
++        if (!index) index.emplace();
++        const auto it = index->find(address);
++        if (it != index->end()) return slots[it->second];
++        const auto slot = index->size();
++        if (slot == slots.size()) slots.emplace_back();
++        index->try_emplace(address, slot);
++        return slots[slot];
++    }
++
++    void Clear() {
++        if (!index || index->empty()) {
++            if (!slots.empty() && ++idle_frames == 8) {
++                decltype(slots){}.swap(slots);
++                index.reset();
++            }
++            return;
++        }
++        idle_frames = 0;
++        const bool burst = index->size() > 128;
++        index->clear();
++        // Trim bursts rather than keeping the vector's large backing array.
++        if (slots.capacity() > 2 * ReuseSlots) {
++            decltype(slots) kept;
++            const auto count = std::min(slots.size(), ReuseSlots);
++            kept.reserve(count);
++            for (std::size_t i = 0; i < count; ++i) {
++                kept.emplace_back();
++                kept.back().swap(slots[i]);
++            }
++            kept.swap(slots);
++        } else if (slots.size() > ReuseSlots) {
++            slots.resize(ReuseSlots);
++        }
++        for (auto& slot : slots) {
++            if (slot.capacity() > ReuseCapacity) Bytes{}.swap(slot);
++            else slot.clear();
++        }
++        if (burst) index.reset();
++    }
++
++private:
++    std::optional<ankerl::unordered_dense::map<std::uint64_t, std::size_t>> index;
++    std::vector<Bytes> slots;
++    unsigned idle_frames{};
++};
++
++} // namespace KartRecomp::LowSpec
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index 2ee96bb..bb3c95d 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -6,6 +6,7 @@
+ #include "suyu_cmd/native_gpu/low_spec_parallel.h"
+ #include "suyu_cmd/native_gpu/low_spec_readonly_upload.h"
+ #include "suyu_cmd/native_gpu/low_spec_frame_upload_cache.h"
++#include "suyu_cmd/native_gpu/low_spec_uniform_shadows.h"
+ #include "suyu_cmd/native_gpu/overlay_menu.h"
+ #include "suyu_cmd/native_gpu/overlay_font.h"
+ #include "suyu_cmd/native_gpu/fg_spv.h"
+@@ -6009,16 +6010,16 @@ private:
+                 if (slot >= 3 && slot - 3 < 16 &&
+                     st.uniforms[nvn_stage][slot - 3].address) {
+                     const auto& u = st.uniforms[nvn_stage][slot - 3];
+-                    if (const auto sh = ubo_shadow.find(u.address); sh != ubo_shadow.end()) {
++                    if (const auto* sh = ubo_shadow.Find(u.address)) {
+                         // Updated in-stream earlier this frame: the shadow is current.
+                         if (ReadOnlyReuse()) {
+-                            off = UploadReadOnly(shadow_uploads, u.address, sh->second.data(), size,
+-                                                 sh->second.size(), ubo_align);
++                            off = UploadReadOnly(shadow_uploads, u.address, sh->data(), size,
++                                                 sh->size(), ubo_align);
+                         } else {
+                             off = Allocate(size, ubo_align);
+                             if (off) {
+-                                const u64 avail = std::min<u64>(size, sh->second.size());
+-                                std::memcpy(ring_ptr + *off, sh->second.data(), avail);
++                                const u64 avail = std::min<u64>(size, sh->size());
++                                std::memcpy(ring_ptr + *off, sh->data(), avail);
+                                 if (avail < size) std::memset(ring_ptr + *off + avail, 0, size - avail);
+                             }
+                         }
+@@ -10906,7 +10907,7 @@ private:
+         ss_alias = nullptr;
+         cur_scale = frame_scene_scale;
+         current_frame = &frame;
+-        ubo_shadow.clear();
++        ubo_shadow.Clear();
+         // KARTRECOMP_NATIVE_DUMP=N: dump every Nth frame with 300+ draws (1 = only the
+         // first), at most 8, into native_dump/<frame>/: every render pass's first color
+         // target as the pass ends (passNN_*), then the window and all drawn targets.
+@@ -11104,7 +11105,7 @@ private:
+             case Op::UpdateUniformBuffer: {
+                 // Preserve submit-time bytes not covered by this update.
+                 if (ReadOnlyReuse()) shadow_uploads.Invalidate(c.address);
+-                auto& shadow = ubo_shadow[c.address];
++                auto& shadow = ubo_shadow.Get(c.address);
+                 const auto* seed = shadow.empty() && fc.snap && current_frame
+                                        ? current_frame->snapshot.data() + (fc.snap - 1)
+                                        : nullptr;
+@@ -11872,7 +11873,7 @@ private:
+     std::set<u32> null_formats;
+     std::set<u64> compute_seen;
+     const Frame* current_frame = nullptr;
+-    std::unordered_map<u64, std::vector<u8>> ubo_shadow; ///< buffers updated in-stream this frame
++    LowSpec::UniformShadows ubo_shadow; ///< buffers updated in-stream this frame
+     u64 ubo_updates = 0;
+     std::vector<u64> raw_float_dumps;
+     int upload_fail_logs = 0;
