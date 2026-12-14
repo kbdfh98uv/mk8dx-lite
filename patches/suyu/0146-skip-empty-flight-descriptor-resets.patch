@@ -1,0 +1,97 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index 28539d4..3401afd 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2465,10 +2465,25 @@ private:
+         for (auto& f : flights) {
+             if (vk.vkCreateDescriptorPool(device, &dpci, nullptr, &f.descriptors) != VK_SUCCESS) return Fail("descriptor pool");
+         }
+-        descriptor_pool = flights[0].descriptors;
+         return true;
+     }
+ 
++    VkResult AllocateFlightDescriptors(VkDescriptorSetAllocateInfo& info, VkDescriptorSet* sets) {
++        auto& f = flights[flight];
++        info.descriptorPool = f.descriptors;
++        // Conservatively reset after any attempted allocation.
++        f.descriptors_used = true;
++        return vk.vkAllocateDescriptorSets(device, &info, sets);
++    }
++
++    void ResetFlightDescriptors() {
++        auto& f = flights[flight];
++        // Push-only frames need not touch this pool. Called after the flight's fence wait.
++        if (f.descriptors_used && vk.vkResetDescriptorPool(device, f.descriptors, 0) == VK_SUCCESS) {
++            f.descriptors_used = false;
++        }
++    }
++
+     bool CreateSamplers() {
+         VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+         sci.magFilter = VK_FILTER_LINEAR;
+@@ -6199,10 +6214,9 @@ private:
+                 ++descriptor_cache_hits;
+             } else {
+                 VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+-                dsai.descriptorPool = descriptor_pool;
+                 dsai.descriptorSetCount = 1;
+                 dsai.pSetLayouts = &prog->set_layout;
+-                if (vk.vkAllocateDescriptorSets(device, &dsai, &set) != VK_SUCCESS) {
++                if (AllocateFlightDescriptors(dsai, &set) != VK_SUCCESS) {
+                     ++skip_descriptors;
+                     return false;
+                 }
+@@ -9528,14 +9542,13 @@ private:
+             return v ? std::string_view{v} == "1" : KrPlatform::LowSpecEnabled();
+         }();
+         bool flight_sets = false;
+-        if (use_flight_sets && !fg_on && !hdr_active && current_frame && descriptor_pool) {
++        if (use_flight_sets && !fg_on && !hdr_active && current_frame && flights[flight].descriptors) {
+             const VkDescriptorSetLayout layouts[] = {fsr_dsl, fsr_dsl};
+             VkDescriptorSet sets[2]{};
+             VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+-            ai.descriptorPool = descriptor_pool;
+             ai.descriptorSetCount = sharp >= 0.0f ? 2 : 1;
+             ai.pSetLayouts = layouts;
+-            if (vk.vkAllocateDescriptorSets(device, &ai, sets) == VK_SUCCESS) {
++            if (AllocateFlightDescriptors(ai, sets) == VK_SUCCESS) {
+                 set_a = sets[0];
+                 if (sharp >= 0.0f) set_b = sets[1];
+                 flight_sets = true;
+@@ -10800,10 +10813,9 @@ private:
+         ++flight_no;
+         fence = flights[flight].fence;
+         acquired = flights[flight].acquired;
+-        descriptor_pool = flights[flight].descriptors;
+         vk.vkResetFences(device, 1, &fence);
+         DestroyRetired(); // what was replaced while the frame before the last was recorded: no frame on the GPU can use it
+-        vk.vkResetDescriptorPool(device, descriptor_pool, 0);
++        ResetFlightDescriptors();
+         ring_head = flight * (ring_size / kFlights);
+         zero_vertex_offset.reset();
+         ApplyOverlay();
+@@ -10818,7 +10830,7 @@ private:
+             last_index_upload.Clear();
+         }
+         g_desc_generation.fetch_add(1, std::memory_order_relaxed); // descriptors are read again this frame
+-        descriptor_cache.clear(); // the pool is reset with the frame
++        descriptor_cache.clear(); // allocated sets never carry over between frames
+         cmd = flights[flight].cmds[0];
+         frame_part = 0;
+         part_draws_from = draws_executed;
+@@ -12036,6 +12048,7 @@ private:
+         VkFence fence = VK_NULL_HANDLE;
+         VkSemaphore acquired = VK_NULL_HANDLE;
+         VkDescriptorPool descriptors = VK_NULL_HANDLE;
++        bool descriptors_used = false;
+         bool ts_pending = false, ts_up_done = false, mv_pending = false;
+     };
+     std::array<Flight, kFlights> flights{};
+@@ -12258,7 +12271,6 @@ private:
+     u64 commands_seen = 0;
+     u64 ubo_align = 256, ssbo_align = 256;
+     u32 push_desc_max = 0; ///< maxPushDescriptors when push descriptors are used for draws, else 0
+-    VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
+     VkSampler sampler = VK_NULL_HANDLE, shadow_sampler = VK_NULL_HANDLE;
+     Image dummy_2d, dummy_2d_array, dummy_cube, dummy_cube_array, dummy_3d, dummy_depth;
+     VkImageView dummy_depth_array_view = VK_NULL_HANDLE;
