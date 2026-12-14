@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Run an original clear/submit/present fixture with an already built Linux Ninja engine.
+
+Usage: test_linux_headless_present.py BUILD_DIR
+Requires compile_commands.json and a Vulkan driver with VK_EXT_headless_surface.
+With Mesa software Vulkan set VK_DRIVER_FILES to the Lavapipe ICD manifest.
+The fixture relinks in a temp directory; it does not modify the engine binary.
+No title assets, SDL window, Wayland, or X11 are used.
+"""
+import csv
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+
+
+def main(build):
+    build = build.resolve()
+    commands = json.loads((build / "compile_commands.json").read_text())
+    recipe = next(c for c in commands if c["file"].endswith("/suyu_cmd/suyu.cpp")
+                  and "mk8d-engine.dir" in c["command"])
+    src = Path(recipe["file"])
+    source = src.read_text()
+    marker = "    Common::Log::Start();\n"
+    assert source.count(marker) == 1, "unexpected engine entrypoint"
+    match = re.search(r'-DKARTRECOMP_ENGINE_VERSION=\\?"([^"\\]+)', recipe["command"])
+    assert match, "engine version missing from compile command"
+    with tempfile.TemporaryDirectory(prefix="mk8dx-headless-") as tmp:
+        tmp = Path(tmp)
+        probe = tmp / "suyu-probe.cpp"
+        probe.write_text(source.replace(marker, marker + (HERE / "native_headless_present.inc").read_text(), 1))
+        cmd = shlex.split(recipe["command"])
+        index = cmd.index("-o") + 1
+        previous, obj = cmd[index], tmp / "suyu-probe.o"
+        cmd[index] = str(obj)
+        cmd[cmd.index(str(src))] = str(probe)
+        cmd[1:1] = ["-iquote", str(src.parent)]
+        subprocess.run(cmd, cwd=recipe["directory"], check=True, timeout=180)
+        # Use only the already-built target's linker inputs, replacing its main
+        # object and output. Ninja's post-link action is not reused.
+        cache = (build / "CMakeCache.txt").read_text()
+        ninja = re.search(r"^CMAKE_MAKE_PROGRAM:FILEPATH=(.+)$", cache, re.M)
+        run = subprocess.check_output([ninja[1] if ninja else "ninja", "-t", "commands", "mk8d-engine"],
+                                      cwd=build, text=True)
+        line = run.splitlines()[-1]
+        steps = line.split(" && ")
+        link = next(shlex.split(s) for s in steps if " -o bin/mk8d-engine " in s)
+        exe = tmp / "mk8d-headless-probe"
+        link[link.index(previous)] = str(obj)
+        link[link.index("-o") + 1] = str(exe)
+        subprocess.run(link, cwd=build, check=True, timeout=180)
+        modules = tmp / "modules"
+        modules.mkdir()
+        subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-shared", "-fPIC", "-fvisibility=hidden",
+                        str(HERE / "native_preflight_fixture.c"), "-o",
+                        str(modules / "recompiled_image.so")], check=True, timeout=30)
+        (modules / "module.json").write_text(json.dumps(
+            {"engineVersion": match[1], "update": "4.0.1", "modules": ["image"]}))
+        for name in ("home", "data", "config", "cache", "runtime"):
+            (tmp / name).mkdir(mode=0o700)
+        present = tmp / "present.csv"
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("KARTRECOMP_", "SUYU_")) and k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+        env.update(HOME=str(tmp / "home"), XDG_DATA_HOME=str(tmp / "data"), XDG_CONFIG_HOME=str(tmp / "config"),
+                   XDG_CACHE_HOME=str(tmp / "cache"), XDG_RUNTIME_DIR=str(tmp / "runtime"),
+                   DOT_HEADLESS_PRESENT_FIXTURE="1", KARTRECOMP_NATIVE_GPU="shadow",
+                   KARTRECOMP_LOW_SPEC_PRESENT_CSV=str(present), KARTRECOMP_NATIVE_READONLY_REUSE="1",
+                   KARTRECOMP_OVERLAY_SHOTS="1", KARTRECOMP_NATIVE_SHOTS="1")
+        subprocess.run([str(exe), "--module-dir", str(modules)], cwd=tmp, env=env, check=True, timeout=40)
+        with present.open() as f:
+            rows = list(csv.DictReader(f))
+        assert [int(r["frame"]) for r in rows] == list(range(1, 8)), "missing or failed present intervals"
+        assert all(int(r["ring_overflows"]) == 0 for r in rows)
+        frames = sorted(tmp.rglob("shot_*_ov_*.ppm"))
+        assert len(frames) == 8, "missing swapchain images"
+        for frame in frames:
+            header, shape, maximum, pixels = frame.read_bytes().split(b"\n", 3)
+            width, height = map(int, shape.split())
+            assert header == b"P6" and maximum == b"255" and len(pixels) == width * height * 3
+            center = ((height // 2) * width + width // 2) * 3
+            red, green, blue = pixels[center:center+3]
+            assert green >= 150 and green > max(red, blue) + 70, (frame.name, red, green, blue)
+        print("PASS: eight verified swapchain images and seven consecutive headless present intervals")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]))
