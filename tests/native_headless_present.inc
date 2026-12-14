@@ -19,6 +19,8 @@
                 PFN_vkResetDescriptorPool reset{};
                 PFN_vkCmdBindIndexBuffer bind_index{};
                 std::vector<std::pair<VkDeviceSize, VkIndexType>> index_calls;
+                PFN_vkCmdPushConstants push_constants{};
+                std::vector<std::pair<uint32_t, uint8_t>> constant_calls;
                 VkDescriptorPool pools[8]{};
                 unsigned created{}, allocated{}, resets{};
                 bool is_flight(VkDescriptorPool p) const {
@@ -51,12 +53,24 @@
                 p.index_calls.emplace_back(offset,type);
                 p.bind_index(cmd,buffer,offset,type);
             }
+            static VKAPI_ATTR void VKAPI_CALL PushConstants(VkCommandBuffer cmd, VkPipelineLayout layout,
+                                                            VkShaderStageFlags stages, uint32_t offset,
+                                                            uint32_t size, const void* value) {
+                auto& p=Probe();
+                if (stages==VK_SHADER_STAGE_ALL_GRAPHICS && offset==0)
+                    p.constant_calls.emplace_back(size, *static_cast<const uint8_t*>(value));
+                p.push_constants(cmd,layout,stages,offset,size,value);
+            }
             static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL DeviceFn(VkDevice d,const char* name) {
                 auto& p=Probe(); auto real=p.gdpa(d,name);
                 if (!real) return nullptr;
                 if (std::string_view{name}=="vkCmdBindIndexBuffer" && std::getenv("DOT_TEST_INDEX_BINDING")) {
                     p.bind_index=reinterpret_cast<PFN_vkCmdBindIndexBuffer>(real);
                     return reinterpret_cast<PFN_vkVoidFunction>(BindIndex);
+                }
+                if (std::string_view{name}=="vkCmdPushConstants" && std::getenv("DOT_TEST_PUSH_CONSTANTS")) {
+                    p.push_constants=reinterpret_cast<PFN_vkCmdPushConstants>(real);
+                    return reinterpret_cast<PFN_vkVoidFunction>(PushConstants);
                 }
                 if (std::string_view{name}=="vkCreateDescriptorPool") {
                     p.create=reinterpret_cast<PFN_vkCreateDescriptorPool>(real);
@@ -132,6 +146,14 @@
                 if (p.index_calls[i]!=expected[i%4]) return 76;
             }
             std::fprintf(stderr,"DOT_INDEX_PROBE binds=%zu\n",p.index_calls.size());
+        }
+        if (std::getenv("DOT_TEST_PUSH_CONSTANTS")) {
+            constexpr std::pair<uint32_t, uint8_t> expected[] = {{48,0},{48,1},{4,7},{48,1},{48,0}};
+            if (p.constant_calls.size()!=40) return 77;
+            for (std::size_t i=0;i<p.constant_calls.size();++i) {
+                if (p.constant_calls[i]!=expected[i%5]) return 78;
+            }
+            std::fprintf(stderr,"DOT_PUSH_PROBE writes=%zu\n",p.constant_calls.size());
         }
         if (p.created!=2) return 72;
         if (std::getenv("KARTRECOMP_NATIVE_FSR_FLIGHT_SETS")) {

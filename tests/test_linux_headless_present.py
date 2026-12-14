@@ -12,6 +12,9 @@ resets across two fenced flight pools. The default path requires zero of both.
 Set DOT_TEST_INDEX_BINDING=1 to exercise the production index-binding wrapper
 on the real test driver; 64 requests must yield 32 calls across eight presents.
 This records binds but does not submit an indexed draw.
+Set DOT_TEST_PUSH_CONSTANTS=1 to check byte changes, partial writes, and
+recording resets: eight frames each emit exactly five all-graphics writes.
+The probe does not issue draws using the test layout.
 """
 import csv
 import json
@@ -49,19 +52,57 @@ def main(build):
         cmd[1:1] = ["-iquote", str(src.parent)]
         subprocess.run(cmd, cwd=recipe["directory"], check=True, timeout=180)
         replacement = None
-        if os.environ.get("DOT_TEST_INDEX_BINDING"):
+        index_probe = os.environ.get("DOT_TEST_INDEX_BINDING")
+        push_probe = os.environ.get("DOT_TEST_PUSH_CONSTANTS")
+        if index_probe or push_probe:
             renderer = next(c for c in commands if c["file"].endswith("/native_gpu/vk_shadow_backend.cpp")
                             and "mk8d-engine.dir" in c["command"])
             original = Path(renderer["file"])
             render_source = original.read_text()
             marker = "        CollectGpuTiming(); // this slot's last frame (done): before its queries are reset"
-            assert render_source.count(marker) == 1 and "void BindDrawIndexBuffer(" in render_source
-            bindings = ("        BindDrawIndexBuffer(ring, 0, VK_INDEX_TYPE_UINT16);\n" * 2
-                        + "        BindDrawIndexBuffer(ring, 32, VK_INDEX_TYPE_UINT16);\n" * 2
-                        + "        BindDrawIndexBuffer(ring, 32, VK_INDEX_TYPE_UINT32);\n" * 2
-                        + "        BindDrawIndexBuffer(ring, 0, VK_INDEX_TYPE_UINT16);\n" * 2)
+            assert render_source.count(marker) == 1
+            commands_probe = ""
+            if index_probe:
+                assert "void BindDrawIndexBuffer(" in render_source
+                commands_probe += ("        BindDrawIndexBuffer(ring, 0, VK_INDEX_TYPE_UINT16);\n" * 2
+                                   + "        BindDrawIndexBuffer(ring, 32, VK_INDEX_TYPE_UINT16);\n" * 2
+                                   + "        BindDrawIndexBuffer(ring, 32, VK_INDEX_TYPE_UINT32);\n" * 2
+                                   + "        BindDrawIndexBuffer(ring, 0, VK_INDEX_TYPE_UINT16);\n" * 2)
+            if push_probe:
+                assert "void PushDrawConstants(" in render_source
+                create = "    DrawPushState draw_push_state;"
+                destroy = "        vk.vkDestroyDevice(device, nullptr);"
+                assert render_source.count(create) == render_source.count(destroy) == 1
+                render_source = render_source.replace(create, create +
+                    "\n    VkPipelineLayout fixture_push_layout = VK_NULL_HANDLE;")
+                render_source = render_source.replace(destroy,
+                    "        if (fixture_push_layout) vk.vkDestroyPipelineLayout(device, fixture_push_layout, nullptr);\n" +
+                    destroy)
+                commands_probe += """
+        if (!fixture_push_layout) {
+            const VkPushConstantRange range{VK_SHADER_STAGE_ALL_GRAPHICS,0,kPushSize};
+            VkPipelineLayoutCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            info.pushConstantRangeCount=1;
+            info.pPushConstantRanges=&range;
+            if (vk.vkCreatePipelineLayout(device,&info,nullptr,&fixture_push_layout)!=VK_SUCCESS) std::abort();
+        }
+        {
+            DrawPushState::Payload value{};
+            PushDrawConstants(fixture_push_layout,value);
+            PushDrawConstants(fixture_push_layout,value);
+            value[0]=1;
+            PushDrawConstants(fixture_push_layout,value);
+            PushDrawConstants(fixture_push_layout,value);
+            const std::array<u8,4> partial{7,0,0,0};
+            WriteOtherPushConstants(fixture_push_layout,VK_SHADER_STAGE_ALL_GRAPHICS,0,4,partial.data());
+            PushDrawConstants(fixture_push_layout,value);
+            PushDrawConstants(fixture_push_layout,value);
+            value[0]=0;
+            PushDrawConstants(fixture_push_layout,value);
+        }
+"""
             source_probe = tmp / "renderer-probe.cpp"
-            source_probe.write_text(render_source.replace(marker, bindings + marker, 1))
+            source_probe.write_text(render_source.replace(marker, commands_probe + marker, 1))
             render_cmd = shlex.split(renderer["command"])
             render_out = render_cmd.index("-o") + 1
             replacement = render_cmd[render_out], str(tmp / "renderer-probe.o")
