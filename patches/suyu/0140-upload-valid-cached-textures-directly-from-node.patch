@@ -1,0 +1,77 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -7178,10 +7178,21 @@
+         d.status = DecodedTexture::Status::Ok;
+     }
+ 
++    struct PreEntry {
++        DecodedTexture tex;
++        u64 sample = 0;
++        u64 frame = 0;
++    };
++    using PredecodedMap = std::unordered_map<u64, PreEntry>;
++
+     SampledTexture UploadTextureInner(const Tegra::Texture::TICEntry& tic) {
+         if (!pre_threads.empty()) {
+-            std::optional<DecodedTexture> cached;
+-            if (TakePredecoded(TicKey(tic), tic, cached)) return CreateTexture(tic, *cached);
++            auto cached = ExtractValidPredecoded(TicKey(tic), tic);
++            if (cached) {
++                ++predecode_hits;
++                // The upload can read the cache node directly while it stays alive.
++                return CreateTexture(tic, cached.mapped().tex);
++            }
+         }
+         // Construct the synchronous result directly; moving an inline copy table
+         // into an optional would copy each region before upload.
+@@ -7219,18 +7230,22 @@
+         return any ? (h | 1) : 0; // 0 = nothing there yet
+     }
+ 
+-    bool TakePredecoded(u64 key, const Tegra::Texture::TICEntry& tic, std::optional<DecodedTexture>& out) {
++    PredecodedMap::node_type ExtractValidPredecoded(u64 key, const Tegra::Texture::TICEntry& tic) {
+         std::unique_lock lock{pre_lock};
+         const auto it = predecoded.find(key);
+-        if (it == predecoded.end()) return false;
+-        // Keep the existing node as owner during validation. Extracting it
+-        // under the lock avoids moving the inline region table twice on a hit.
++        if (it == predecoded.end()) return {};
+         auto node = predecoded.extract(it);
+-        auto& entry = node.mapped();
++        const auto& entry = node.mapped();
+         predecoded_bytes -= entry.tex.output.capacity();
+         lock.unlock();
+-        if (SampleGuest(tic, entry.tex.guest_size) != entry.sample) return false; // changed since: decode again
+-        out.emplace(std::move(entry.tex));
++        if (SampleGuest(tic, entry.tex.guest_size) != entry.sample) return {}; // changed since: decode again
++        return node;
++    }
++
++    bool TakePredecoded(u64 key, const Tegra::Texture::TICEntry& tic, std::optional<DecodedTexture>& out) {
++        auto node = ExtractValidPredecoded(key, tic);
++        if (!node) return false;
++        out.emplace(std::move(node.mapped().tex));
+         ++predecode_hits;
+         return true;
+     }
+@@ -12152,18 +12167,13 @@
+     u32 mv_ms_count = 0;
+     float mv_jit_prev_x = 0, mv_jit_prev_y = 0;
+     bool hook_ran_last = false; ///< the temporal upscaler ran on the previous frame
+-    struct PreEntry {
+-        DecodedTexture tex;
+-        u64 sample = 0;
+-        u64 frame = 0;
+-    };
+     static u64 PredecodeCap() {
+         static const u64 cap = static_cast<u64>(BoundedMemorySetting(
+             std::getenv("KARTRECOMP_NATIVE_PREDECODE_MIB"), 700, 700)) << 20;
+         return cap;
+     }
+     std::mutex pre_lock;
+-    std::unordered_map<u64, PreEntry> predecoded;
++    PredecodedMap predecoded;
+     std::atomic<u64> predecoded_bytes{0};
+     std::deque<std::pair<u64, Tegra::Texture::TICEntry>> pre_queue;
+     std::mutex pre_qlock;
