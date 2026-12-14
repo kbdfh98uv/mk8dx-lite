@@ -17,6 +17,8 @@
                 PFN_vkCreateDescriptorPool create{};
                 PFN_vkAllocateDescriptorSets allocate{};
                 PFN_vkResetDescriptorPool reset{};
+                PFN_vkCmdBindIndexBuffer bind_index{};
+                std::vector<std::pair<VkDeviceSize, VkIndexType>> index_calls;
                 VkDescriptorPool pools[8]{};
                 unsigned created{}, allocated{}, resets{};
                 bool is_flight(VkDescriptorPool p) const {
@@ -43,9 +45,19 @@
                 if (p.is_flight(pool) && result==VK_SUCCESS) ++p.resets;
                 return result;
             }
+            static VKAPI_ATTR void VKAPI_CALL BindIndex(VkCommandBuffer cmd, VkBuffer buffer,
+                                                        VkDeviceSize offset, VkIndexType type) {
+                auto& p=Probe();
+                p.index_calls.emplace_back(offset,type);
+                p.bind_index(cmd,buffer,offset,type);
+            }
             static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL DeviceFn(VkDevice d,const char* name) {
                 auto& p=Probe(); auto real=p.gdpa(d,name);
                 if (!real) return nullptr;
+                if (std::string_view{name}=="vkCmdBindIndexBuffer" && std::getenv("DOT_TEST_INDEX_BINDING")) {
+                    p.bind_index=reinterpret_cast<PFN_vkCmdBindIndexBuffer>(real);
+                    return reinterpret_cast<PFN_vkVoidFunction>(BindIndex);
+                }
                 if (std::string_view{name}=="vkCreateDescriptorPool") {
                     p.create=reinterpret_cast<PFN_vkCreateDescriptorPool>(real);
                     return reinterpret_cast<PFN_vkVoidFunction>(CreatePool);
@@ -110,6 +122,17 @@
         backend.reset();
         const auto& p=FixtureSurface::Probe();
         std::fprintf(stderr,"DOT_POOL_PROBE created=%u allocated=%u resets=%u\n",p.created,p.allocated,p.resets);
+        if (std::getenv("DOT_TEST_INDEX_BINDING")) {
+            constexpr std::pair<VkDeviceSize, VkIndexType> expected[] = {
+                {0,VK_INDEX_TYPE_UINT16}, {32,VK_INDEX_TYPE_UINT16},
+                {32,VK_INDEX_TYPE_UINT32}, {0,VK_INDEX_TYPE_UINT16},
+            };
+            if (p.index_calls.size()!=32) return 75;
+            for (std::size_t i=0;i<p.index_calls.size();++i) {
+                if (p.index_calls[i]!=expected[i%4]) return 76;
+            }
+            std::fprintf(stderr,"DOT_INDEX_PROBE binds=%zu\n",p.index_calls.size());
+        }
         if (p.created!=2) return 72;
         if (std::getenv("KARTRECOMP_NATIVE_FSR_FLIGHT_SETS")) {
             if (p.allocated!=8 || p.resets!=6) return 73;

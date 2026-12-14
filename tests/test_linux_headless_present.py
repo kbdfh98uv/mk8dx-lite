@@ -9,6 +9,9 @@ The fixture relinks in a temp directory; it does not modify the engine binary.
 No title assets, SDL window, Wayland, or X11 are used.
 Set DOT_TEST_FSR_FLIGHT=1 to use FSR1 and require eight allocations and six
 resets across two fenced flight pools. The default path requires zero of both.
+Set DOT_TEST_INDEX_BINDING=1 to exercise the production index-binding wrapper
+on the real test driver; 64 requests must yield 32 calls across eight presents.
+This records binds but does not submit an indexed draw.
 """
 import csv
 import json
@@ -45,6 +48,27 @@ def main(build):
         cmd[cmd.index(str(src))] = str(probe)
         cmd[1:1] = ["-iquote", str(src.parent)]
         subprocess.run(cmd, cwd=recipe["directory"], check=True, timeout=180)
+        replacement = None
+        if os.environ.get("DOT_TEST_INDEX_BINDING"):
+            renderer = next(c for c in commands if c["file"].endswith("/native_gpu/vk_shadow_backend.cpp")
+                            and "mk8d-engine.dir" in c["command"])
+            original = Path(renderer["file"])
+            render_source = original.read_text()
+            marker = "        CollectGpuTiming(); // this slot's last frame (done): before its queries are reset"
+            assert render_source.count(marker) == 1 and "void BindDrawIndexBuffer(" in render_source
+            bindings = ("        BindDrawIndexBuffer(ring, 0, VK_INDEX_TYPE_UINT16);\n" * 2
+                        + "        BindDrawIndexBuffer(ring, 32, VK_INDEX_TYPE_UINT16);\n" * 2
+                        + "        BindDrawIndexBuffer(ring, 32, VK_INDEX_TYPE_UINT32);\n" * 2
+                        + "        BindDrawIndexBuffer(ring, 0, VK_INDEX_TYPE_UINT16);\n" * 2)
+            source_probe = tmp / "renderer-probe.cpp"
+            source_probe.write_text(render_source.replace(marker, bindings + marker, 1))
+            render_cmd = shlex.split(renderer["command"])
+            render_out = render_cmd.index("-o") + 1
+            replacement = render_cmd[render_out], str(tmp / "renderer-probe.o")
+            render_cmd[render_out] = replacement[1]
+            render_cmd[render_cmd.index(str(original))] = str(source_probe)
+            render_cmd[1:1] = ["-iquote", str(original.parent)]
+            subprocess.run(render_cmd, cwd=renderer["directory"], check=True, timeout=180)
         # Use only the already-built target's linker inputs, replacing its main
         # object and output. Ninja's post-link action is not reused.
         cache = (build / "CMakeCache.txt").read_text()
@@ -56,6 +80,8 @@ def main(build):
         link = next(shlex.split(s) for s in steps if " -o bin/mk8d-engine " in s)
         exe = tmp / "mk8d-headless-probe"
         link[link.index(previous)] = str(obj)
+        if replacement:
+            link[link.index(replacement[0])] = replacement[1]
         link[link.index("-o") + 1] = str(exe)
         subprocess.run(link, cwd=build, check=True, timeout=180)
         modules = tmp / "modules"
