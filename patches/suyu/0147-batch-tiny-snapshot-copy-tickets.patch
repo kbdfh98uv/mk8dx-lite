@@ -1,0 +1,81 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index 3401afd..2ee96bb 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -696,7 +696,14 @@ public:
+         }
+         // Split jobs bigger than a share, so one 1 MB buffer does not keep a thread alone.
+         const u64 piece = std::max<u64>(64u << 10, total / ((workers.size() + 1) * 4));
+-        const bool already_partitioned = std::all_of(jobs.begin(), jobs.end(), [piece](const Job& j) {
++        // Many tiny ranges contend on the work cursor more than large copies.
++        // Keep a one-job ticket for mixed and split batches to avoid a long tail.
++        const auto first_other = jobs.size() < 128 ? jobs.begin() :
++            std::find_if(jobs.begin(), jobs.end(), [](const Job& j) {
++                return j.bytes == 0 || j.bytes > 4096;
++            });
++        // All jobs before first_other are nonempty and at most 4 KiB (piece >= 64 KiB).
++        const bool already_partitioned = std::all_of(first_other, jobs.end(), [piece](const Job& j) {
+             return j.bytes != 0 && j.bytes <= piece;
+         });
+         const auto work = PrepareJobs(jobs, split, piece, already_partitioned);
+@@ -705,14 +712,14 @@ public:
+             base = dst_base;
+             next.store(0, std::memory_order_relaxed);
+             active_jobs = work;
+-            pending = work.size();
++            ticket_width = first_other == jobs.end() ? 4 : 1;
+             participants = workers.size() + 1;
+             ++generation;
+         }
+         cv.notify_all();
+         Drain();
+         std::unique_lock lock{m};
+-        done_cv.wait(lock, [this] { return pending == 0 && participants == 0; });
++        done_cv.wait(lock, [this] { return participants == 0; });
+         active_jobs = {};
+     }
+ 
+@@ -742,19 +749,26 @@ private:
+             failures.fetch_add(1, std::memory_order_relaxed);
+         }
+     }
+-    void Drain() {
+-        size_t finished = 0;
+-        for (size_t i = next.fetch_add(1, std::memory_order_relaxed); i < active_jobs.size();
+-             i = next.fetch_add(1, std::memory_order_relaxed)) {
+-            Copy(active_jobs[i], base);
+-            ++finished;
++    template <size_t Width>
++    void DrainJobs() {
++        const size_t count = active_jobs.size();
++        for (size_t i = next.fetch_add(Width, std::memory_order_relaxed); i < count;
++             i = next.fetch_add(Width, std::memory_order_relaxed)) {
++            const size_t end = i + std::min(Width, count - i);
++            do {
++                Copy(active_jobs[i], base);
++            } while (++i < end);
+         }
++    }
++
++    void Drain() {
++        if (ticket_width == 4) DrainJobs<4>();
++        else DrainJobs<1>();
+         // Every helper, even if it took no jobs, must exit this generation
+         // before Run changes the job view or its storage for the next submission.
+         std::scoped_lock lock{m};
+-        pending -= finished;
+         --participants;
+-        if (pending == 0 && participants == 0) done_cv.notify_all();
++        if (participants == 0) done_cv.notify_all();
+     }
+     void Work() {
+         KrPlatform::SetCurrentThreadName("NativeSnapCopy");
+@@ -777,7 +791,7 @@ private:
+     std::span<const Job> active_jobs;
+     u8* base = nullptr;
+     std::atomic<size_t> next{0};
+-    size_t pending = 0;
++    size_t ticket_width = 1;
+     size_t participants = 0;
+     u64 generation = 0;
+     bool stop = false;
