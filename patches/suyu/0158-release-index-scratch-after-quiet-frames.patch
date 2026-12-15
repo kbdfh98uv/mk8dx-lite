@@ -1,0 +1,42 @@
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3669,9 +3669,31 @@
+                 data = std::make_unique_for_overwrite<u8[]>(next_capacity);
+                 capacity = next_capacity;
+             }
++            if (bytes > kQuietLimit) used_large_prefix = true;
+             return data.get();
+         }
+ 
++        void FinishFrame() {
++            // Leave normal allocations alone, and retain a large peak across
++            // nearby bursts. Only release after sustained quiet; rebuild the
++            // scratch lazily on the next index read, not here.
++            if (capacity >= kTrimCapacity) {
++                if (used_large_prefix) {
++                    quiet_frames = 0;
++                } else if (++quiet_frames == kQuietFrames) {
++                    data.reset();
++                    capacity = 0;
++                    quiet_frames = 0;
++                }
++            }
++            used_large_prefix = false;
++        }
++
++        static constexpr size_t kTrimCapacity = 4 * 1024 * 1024;
++        static constexpr size_t kQuietLimit = 256 * 1024;
++        static constexpr unsigned kQuietFrames = 120;
++        unsigned quiet_frames{};
++        bool used_large_prefix{};
+         std::unique_ptr<u8[]> data;
+         size_t capacity{};
+     };
+@@ -11628,6 +11650,7 @@
+         }
+         // Persist new pipelines now and then: runs often end without a clean shutdown.
+         MaybeSavePipelineCache(frames, pipelines.size());
++        index_scratch.FinishFrame();
+         if (++frames % 300 == 0) {
+             if (Profile::enabled) {
+                 const auto ms = [this](Profile::Slot sl) { return prof.ns[sl] / 300.0 / 1e6; };
