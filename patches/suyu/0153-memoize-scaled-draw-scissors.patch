@@ -1,0 +1,54 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index abc7adb..4d66294 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3009,6 +3009,32 @@ private:
+                      static_cast<u32>(std::max(1, sc_scale(rect[3])))}};
+     }
+ 
++    // The transform is pure; unlike dynamic Vulkan state this memo can
++    // survive pipeline changes and command-buffer resets.
++    struct DrawScissorMemo {
++        VkRect2D Reuse(const s32* rect, float pass_scale, float vx, float pillar_x) {
++            if (pass_scale == 1.0f && vx == 1.0f && pillar_x == 0.0f) {
++                return DrawScissor(rect, pass_scale, vx, pillar_x);
++            }
++            const std::array scales{std::bit_cast<u32>(pass_scale), std::bit_cast<u32>(vx),
++                                    std::bit_cast<u32>(pillar_x)};
++            if (valid && scales == last_scales &&
++                std::memcmp(rect, last_rect.data(), sizeof(s32) * last_rect.size()) == 0) {
++                return result;
++            }
++            result = DrawScissor(rect, pass_scale, vx, pillar_x);
++            std::copy_n(rect, last_rect.size(), last_rect.begin());
++            last_scales = scales;
++            valid = true;
++            return result;
++        }
++
++        std::array<s32, 4> last_rect{};
++        std::array<u32, 3> last_scales{};
++        VkRect2D result{};
++        bool valid = false;
++    };
++
+     /// Ultra quality: shadow maps are made twice as large per side (on top of the resolution factor), up to 8192 px.
+     float ShadowBoost(const Image& img, float base_scale) const {
+         if (img.low_spec_bloom)
+@@ -6395,7 +6421,7 @@ private:
+             }
+         }
+         if (draw_dynamic.Viewport(vp)) vk.vkCmdSetViewport(cmd, 0, 1, &vp);
+-        const VkRect2D sc = DrawScissor(st.scissor, pass_scale, vx, pillar_x);
++        const VkRect2D sc = scissor_memo.Reuse(st.scissor, pass_scale, vx, pillar_x);
+         if (draw_dynamic.Scissor(sc)) vk.vkCmdSetScissor(cmd, 0, 1, &sc);
+         // Same conversion as suyu (NVN units are already the hardware's halved value).
+         float draw_bias[3];
+@@ -11958,6 +11984,7 @@ private:
+     VkPipelineLayout last_draw_descriptor_layout = VK_NULL_HANDLE;
+     VkDescriptorSet last_draw_descriptor_set = VK_NULL_HANDLE;
+     DrawDynamicState draw_dynamic;
++    DrawScissorMemo scissor_memo;
+     VkFence fence = VK_NULL_HANDLE;
+     VkSemaphore acquired = VK_NULL_HANDLE, rendered = VK_NULL_HANDLE;
+     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
