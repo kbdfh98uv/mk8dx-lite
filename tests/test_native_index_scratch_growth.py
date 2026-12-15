@@ -49,7 +49,52 @@ int main() {
             }
         }
     }
-    std::cout << cases << " read/growth cases; allocation never exceeds 16 MiB\n";
+    std::size_t transitions = 0;
+    constexpr auto quiet = IndexScratch::kQuietFrames;
+    constexpr std::size_t large = 8 * 1024 * 1024;
+    for (std::size_t peak : {large, 2 * large}) {
+        for (auto load : {0u, 128u * 1024, 256u * 1024, 256u * 1024 + 1}) {
+            for (int refresh_at : {-1, 0, 60, static_cast<int>(quiet) - 1}) {
+                IndexScratch scratch;
+                scratch.ForOverwrite(peak);
+                scratch.FinishFrame();
+                unsigned expected_quiet = 0;
+                bool released = false;
+                for (unsigned i = 0; i < 3 * quiet; ++i) {
+                    const bool refresh = static_cast<int>(i) == refresh_at;
+                    const auto req = refresh ? peak : load;
+                    if (req) {
+                        auto* out = scratch.ForOverwrite(req);
+                        out[0] = 17;
+                        out[req - 1] = 29;
+                        assert(out[req - 1] == 29);
+                    }
+                    scratch.FinishFrame();
+                    if (!released) {
+                        expected_quiet = req > IndexScratch::kQuietLimit ? 0 : expected_quiet + 1;
+                        released = expected_quiet == quiet;
+                        const auto expected = released ? 0 : peak;
+                        assert(scratch.capacity == expected);
+                    } else {
+                        assert(scratch.capacity == (load ? std::bit_ceil(load) : 0));
+                    }
+                    ++transitions;
+                }
+                if (load <= IndexScratch::kQuietLimit) assert(released);
+                else assert(!released && scratch.capacity == peak);
+                // A new burst grows again. No stale bytes are observed.
+                auto* out = scratch.ForOverwrite(peak);
+                std::memset(out, 49, peak);
+                assert(out[0] == 49 && out[peak - 1] == 49);
+            }
+        }
+    }
+    IndexScratch small;
+    small.ForOverwrite(2 * 1024 * 1024);
+    for (unsigned i = 0; i < 2 * quiet; ++i) small.FinishFrame();
+    assert(small.capacity == 2 * 1024 * 1024);
+    std::cout << cases << " read/growth cases and " << transitions
+              << " frame transitions; 8 MiB -> 0 -> 128 KiB after a quiet run\n";
 }
 """
 
