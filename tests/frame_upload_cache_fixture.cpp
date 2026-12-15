@@ -87,5 +87,31 @@ int main() {
         assert(cache.find(0)->second == again);
     }
     assert(Counts::live == 0);
+    {
+        Cache cache;
+        for (U i = 0; i < 8192; ++i) cache[i] = {i, 64, i * 16};
+        cache.clear();
+        const auto burst = Counts::live;
+        for (U frame = 0; frame < 16; ++frame) {
+            // The last quiet frame is empty. The high-water mark, not that
+            // final frame, determines the space needed for the next cycle.
+            for (U i = 0; i < (frame % 3 == 0 && frame < 15 ? 768 : 0); ++i) {
+                cache[i] = {i, 32, i * 16};
+            }
+            cache.clear();
+        }
+        const auto trimmed = Counts::live;
+        const auto at_trim = Counts::allocations;
+        assert(trimmed < burst / 8);
+        for (U i = 0; i < 768; ++i) {
+            const Entry v{i, 32, i * 16};
+            cache[i] = v;
+            assert(cache.find(i)->second == v);
+        }
+        assert(Counts::allocations == at_trim);
+        std::cout << "Quiet workload: " << burst << " -> " << trimmed
+                  << " retained bytes, zero allocations on the next 768 inserts\n";
+    }
+    assert(Counts::live == 0);
     std::cout << "128 frames: exact cache parity, allocation reuse and burst trimming passed\n";
 }
