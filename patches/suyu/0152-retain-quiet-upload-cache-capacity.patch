@@ -1,0 +1,59 @@
+diff --git a/src/suyu_cmd/native_gpu/low_spec_frame_upload_cache.h b/src/suyu_cmd/native_gpu/low_spec_frame_upload_cache.h
+index 647b669..4713e44 100644
+--- a/src/suyu_cmd/native_gpu/low_spec_frame_upload_cache.h
++++ b/src/suyu_cmd/native_gpu/low_spec_frame_upload_cache.h
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ #pragma once
+ 
++#include <algorithm>
++#include <cstddef>
+ #include <cstdint>
+ #include <functional>
+ #include <memory>
+@@ -24,23 +26,36 @@ public:
+     void clear() {
+         // Drop course-entry bursts' storage in quiet scenes, but retain it
+         // across nearby bursts rather than reallocating it immediately.
+-        if (entries.size() > 4096) {
++        const auto size = entries.size();
++        entries.clear();
++        if (size > 4096) {
+             large = true;
+         }
+-        const bool quiet = entries.size() <= 1024;
+-        entries.clear();
+-        if (large) {
+-            quiet_frames = quiet ? quiet_frames + 1 : 0;
+-            if (quiet_frames == 16) {
+-                entries.rehash(0);
+-                large = false;
+-                quiet_frames = 0;
++        if (!large) {
++            return;
++        }
++        if (size > 1024) {
++            quiet_frames = 0;
++            quiet_peak = 0;
++            return;
++        }
++        quiet_peak = std::max(quiet_peak, size);
++        if (++quiet_frames == 16) {
++            // Right-size both the bucket table and packed values for the
++            // observed quiet workload so the next frame does not regrow them.
++            entries.rehash(quiet_peak);
++            if (quiet_peak != 0) {
++                entries.reserve(quiet_peak);
+             }
++            large = false;
++            quiet_frames = 0;
++            quiet_peak = 0;
+         }
+     }
+ 
+ private:
+     Table entries;
++    std::size_t quiet_peak{};
+     unsigned quiet_frames{};
+     bool large{};
+ };
