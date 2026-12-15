@@ -1,0 +1,53 @@
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3657,12 +3657,24 @@
+         return zero_vertex_offset;
+     }
+ 
+-    // Only the active prefix is consumed; both index scratch paths overwrite
+-    // that prefix completely. Avoid reinitializing an already allocated tail.
+-    template <class T>
+-    static void GrowIndexScratch(std::vector<T>& scratch, size_t count) {
+-        if (scratch.size() < count) scratch.resize(count);
+-    }
++    // ReadGpuMemory writes the entire active prefix, zero-filling holes.
++    // No draw keeps a pointer past this read/copy, so growth need not retain
++    // old bytes or zero the new allocation before the read.
++    struct IndexScratch {
++        u8* ForOverwrite(size_t bytes) {
++            if (bytes > capacity) {
++                // Draw count is capped at 4,000,000 with at most 4 bytes
++                // per index, so bit_ceil is bounded by 16 MiB.
++                const size_t next_capacity = std::bit_ceil(bytes);
++                data = std::make_unique_for_overwrite<u8[]>(next_capacity);
++                capacity = next_capacity;
++            }
++            return data.get();
++        }
++
++        std::unique_ptr<u8[]> data;
++        size_t capacity{};
++    };
+ 
+     static bool ReadOnlyReuse() {
+         static const bool enabled = [] {
+@@ -5982,8 +5994,8 @@
+             // (write-combined) and reading it back is very slow.
+             const u64 bytes = static_cast<u64>(count) * isize;
+             const bool reuse = ReadOnlyReuse() && bytes <= LowSpec::LastIndexUpload::Limit;
+-            if (!reuse) GrowIndexScratch(index_scratch, bytes);
+-            u8* const index_data = reuse ? last_index_upload.Scratch() : index_scratch.data();
++            u8* const index_data = reuse ? last_index_upload.Scratch()
++                                         : index_scratch.ForOverwrite(bytes);
+             bool read_ok;
+             {
+                 Profile::Scope ps_up{prof, Profile::Upload};
+@@ -11969,7 +11981,7 @@
+     Profile prof;
+     u64 upload_bytes = 0;
+     u32 slow_logs = 0;
+-    std::vector<u8> index_scratch;
++    IndexScratch index_scratch;
+     std::condition_variable idle_cv;
+     std::thread thread;
+     // Render thread
