@@ -1,0 +1,78 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index 4d66294..f96c608 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -5800,6 +5800,25 @@ private:
+         key.append(packed.data(), used);
+     }
+ 
++    // The node address stays valid across rehash, but not across a frame clear.
++    using AllocatedDescriptorCache = std::unordered_map<std::string, VkDescriptorSet>;
++    struct AllocatedDescriptorMemo {
++        const AllocatedDescriptorCache::value_type* last = nullptr;
++
++        VkDescriptorSet Find(const AllocatedDescriptorCache& cache, const std::string& key) {
++            // An empty write list costs just a layout handle to hash.
++            if (key.size() == sizeof(VkDescriptorSetLayout)) {
++                const auto it = cache.find(key);
++                return it == cache.end() ? VK_NULL_HANDLE : it->second;
++            }
++            if (last && last->first == key) return last->second;
++            const auto it = cache.find(key);
++            if (it == cache.end()) return VK_NULL_HANDLE;
++            last = &*it;
++            return last->second;
++        }
++    };
++
+     void PushDrawDescriptors(VkPipelineLayout layout, const std::vector<VkWriteDescriptorSet>& writes) {
+         last_draw_descriptor_layout = VK_NULL_HANDLE;
+         last_draw_descriptor_set = VK_NULL_HANDLE;
+@@ -6321,8 +6340,18 @@ private:
+         if (!prog->push) {
+             std::string& key = draw_descriptor_key;
+             BuildAllocatedDescriptorKey(key, prog->set_layout, writes);
+-            if (const auto it = descriptor_cache.find(key); it != descriptor_cache.end()) {
++            // Measure locality before enabling this by default: rapidly changing
++            // keys pay an extra equality comparison before the hash lookup.
++            static const bool reuse_last_allocated_set = [] {
++                const char* value = std::getenv("KARTRECOMP_NATIVE_ALLOCATED_SET_MEMO");
++                return value && std::string_view{value} == "1";
++            }();
++            if (reuse_last_allocated_set) {
++                set = allocated_descriptor_memo.Find(descriptor_cache, key);
++            } else if (const auto it = descriptor_cache.find(key); it != descriptor_cache.end()) {
+                 set = it->second;
++            }
++            if (set != VK_NULL_HANDLE) {
+                 ++descriptor_cache_hits;
+             } else {
+                 VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+@@ -6334,7 +6363,8 @@ private:
+                 }
+                 for (auto& w : writes) w.dstSet = set;
+                 vk.vkUpdateDescriptorSets(device, static_cast<u32>(writes.size()), writes.data(), 0, nullptr);
+-                descriptor_cache.emplace(key, set);
++                const auto it = descriptor_cache.emplace(key, set).first;
++                if (reuse_last_allocated_set && !writes.empty()) allocated_descriptor_memo.last = &*it;
+             }
+         }
+ 
+@@ -10941,6 +10971,7 @@ private:
+             last_index_upload.Clear();
+         }
+         g_desc_generation.fetch_add(1, std::memory_order_relaxed); // descriptors are read again this frame
++        allocated_descriptor_memo.last = nullptr;
+         descriptor_cache.clear(); // allocated sets never carry over between frames
+         cmd = flights[flight].cmds[0];
+         frame_part = 0;
+@@ -12403,7 +12434,8 @@ private:
+     SnapshotCopyPool snap_pool;
+     StreamCopyPool upload_stream; ///< render thread: deferred vertex uploads (UploadGpu defer), finished by FlushUploads
+     u64 upload_cache_hits = 0;
+-    std::unordered_map<std::string, VkDescriptorSet> descriptor_cache;
++    AllocatedDescriptorCache descriptor_cache;
++    AllocatedDescriptorMemo allocated_descriptor_memo;
+     // Scratch for Draw(), which runs for every draw of every frame: these keep their capacity, so a draw allocates nothing.
+     VertexLayout draw_layout;
+     std::array<VertexLayoutEntry, 64> vertex_layout_cache;
