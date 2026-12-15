@@ -20,6 +20,8 @@ recording resets against the software driver. No draw uses these vertex binds.
 Set DOT_TEST_DRAW_SCISSOR=1 to check scaled rectangles sent through the
 production memo and dynamic state to the driver. The probe records commands
 but does not issue a draw using these rectangles.
+DOT_TEST_ALLOCATED_SET=0/1 exercises the actual allocated-set lookup and Vulkan
+UBO update per frame with the last-key memo off/on, without a shader draw.
 """
 import csv
 import json
@@ -32,6 +34,65 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
+
+
+def add_allocated_set_probe(source):
+    """Run the production lookup/allocation block with an ordinary Vulkan UBO."""
+    start = source.index("            std::string& key = draw_descriptor_key;")
+    stop = source.index("\n        }\n\n        if (hit_deferred)", start)
+    block = source[start:stop]
+    assert "allocated_descriptor_memo.Find" in block and "AllocateFlightDescriptors" in block
+    counter = "        const AllocatedDescriptorCache::value_type* last = nullptr;"
+    hit = "            if (last && last->first == key) return last->second;"
+    member = "    AllocatedDescriptorMemo allocated_descriptor_memo;"
+    destroy = "        vk.vkDestroyDevice(device, nullptr);"
+    for anchor in (counter, hit, member, destroy):
+        assert source.count(anchor) == 1, anchor
+    source = source.replace(counter, counter + "\n        u32 fixture_fast_hits = 0;")
+    source = source.replace(hit, "            if (last && last->first == key) { ++fixture_fast_hits; return last->second; }")
+    source = source.replace(member, member + "\n    VkDescriptorSetLayout fixture_allocated_layout = VK_NULL_HANDLE;")
+    source = source.replace(destroy,
+        "        if (fixture_allocated_layout) vk.vkDestroyDescriptorSetLayout(device, fixture_allocated_layout, nullptr);\n" + destroy)
+    return source, """
+        if (!fixture_allocated_layout) {
+            const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
+                                                       VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+            VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+            info.bindingCount = 1;
+            info.pBindings = &binding;
+            if (vk.vkCreateDescriptorSetLayout(device, &info, nullptr, &fixture_allocated_layout) != VK_SUCCESS)
+                std::abort();
+        }
+        {
+            if (!descriptor_cache.empty() || allocated_descriptor_memo.last) std::abort();
+            const struct { VkDescriptorSetLayout set_layout; } fixture_program{fixture_allocated_layout};
+            const auto* prog = &fixture_program;
+            const u32 before = allocated_descriptor_memo.fixture_fast_hits;
+            const u64 regular_hits = descriptor_cache_hits;
+            auto resolve = [&](VkDeviceSize offset, VkDescriptorSet& set) {
+                const VkDescriptorBufferInfo buffer{ring, offset, 16};
+                std::vector<VkWriteDescriptorSet> writes(1);
+                auto& write = writes.front();
+                write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                write.descriptorCount = 1;
+                write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+                write.pBufferInfo = &buffer;
+""" + block + """
+                return true;
+            };
+            const VkDeviceSize second = ubo_align;
+            const VkDeviceSize offsets[]{0, 0, second, second, 0, 0};
+            VkDescriptorSet sets[6]{};
+            for (u32 i = 0; i < 6; ++i)
+                if (!resolve(offsets[i], sets[i]) || !sets[i]) std::abort();
+            const char* memo = std::getenv("KARTRECOMP_NATIVE_ALLOCATED_SET_MEMO");
+            const u32 expected_fast_hits = memo && std::string_view{memo} == "1" ? 3 : 0;
+            if (sets[0] != sets[1] || sets[0] != sets[4] || sets[0] != sets[5] ||
+                sets[2] != sets[3] || sets[0] == sets[2] || descriptor_cache.size() != 2 ||
+                descriptor_cache_hits - regular_hits != 4 ||
+                allocated_descriptor_memo.fixture_fast_hits - before != expected_fast_hits) std::abort();
+        }
+"""
 
 
 def main(build):
@@ -61,7 +122,10 @@ def main(build):
         push_probe = os.environ.get("DOT_TEST_PUSH_CONSTANTS")
         vertex_probe = os.environ.get("DOT_TEST_VERTEX_BINDING")
         scissor_probe = os.environ.get("DOT_TEST_DRAW_SCISSOR")
-        if index_probe or push_probe or vertex_probe or scissor_probe:
+        allocated_probe = os.environ.get("DOT_TEST_ALLOCATED_SET")
+        if allocated_probe not in (None, "0", "1"):
+            raise ValueError("DOT_TEST_ALLOCATED_SET must be 0 or 1")
+        if index_probe or push_probe or vertex_probe or scissor_probe or allocated_probe is not None:
             renderer = next(c for c in commands if c["file"].endswith("/native_gpu/vk_shadow_backend.cpp")
                             and "mk8d-engine.dir" in c["command"])
             original = Path(renderer["file"])
@@ -69,6 +133,8 @@ def main(build):
             marker = "        CollectGpuTiming(); // this slot's last frame (done): before its queries are reset"
             assert render_source.count(marker) == 1
             commands_probe = ""
+            if allocated_probe is not None:
+                render_source, commands_probe = add_allocated_set_probe(render_source)
             if index_probe:
                 assert "void BindDrawIndexBuffer(" in render_source
                 commands_probe += ("        BindDrawIndexBuffer(ring, 0, VK_INDEX_TYPE_UINT16);\n" * 2
@@ -183,6 +249,8 @@ def main(build):
                    DOT_HEADLESS_PRESENT_FIXTURE="1", KARTRECOMP_NATIVE_GPU="shadow",
                    KARTRECOMP_LOW_SPEC_PRESENT_CSV=str(present), KARTRECOMP_NATIVE_READONLY_REUSE="1",
                    KARTRECOMP_OVERLAY_SHOTS="1", KARTRECOMP_NATIVE_SHOTS="1")
+        if allocated_probe is not None:
+            env["KARTRECOMP_NATIVE_ALLOCATED_SET_MEMO"] = allocated_probe
         if os.environ.get("DOT_TEST_FSR_FLIGHT"):
             env.update(KARTRECOMP_UPSCALER="fsr1", KARTRECOMP_LOW_SPEC="1",
                        KARTRECOMP_NATIVE_FSR_FLIGHT_SETS="1")

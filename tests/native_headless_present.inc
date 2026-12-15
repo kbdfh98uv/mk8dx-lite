@@ -214,8 +214,10 @@
             std::fprintf(stderr,"DOT_SCISSOR_PROBE commands=%zu\n",p.scissor_calls.size());
         }
         if (p.created!=2) return 72;
-        if (std::getenv("KARTRECOMP_NATIVE_FSR_FLIGHT_SETS")) {
-            if (p.allocated!=8 || p.resets!=6) return 73;
-        } else if (p.allocated!=0 || p.resets!=0) return 74;
+        const bool fsr = std::getenv("KARTRECOMP_NATIVE_FSR_FLIGHT_SETS") != nullptr;
+        const bool allocated = std::getenv("DOT_TEST_ALLOCATED_SET") != nullptr;
+        if (p.allocated != ((fsr ? 8u : 0u) + (allocated ? 16u : 0u))) return 73;
+        if (p.resets != (fsr || allocated ? 6u : 0u)) return 74;
+        if (allocated) std::fprintf(stderr, "DOT_ALLOCATED_SET_PROBE requests=48 new=16 reused=32\n");
         return 0;
     }
