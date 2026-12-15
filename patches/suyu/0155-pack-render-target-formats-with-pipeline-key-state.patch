@@ -1,0 +1,51 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index f96c608..b0b8a00 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -5388,7 +5388,9 @@ private:
+         // struct padding. Append the active prefix of the table once.
+         const size_t color_count = std::min<size_t>(st.colors.size(), 8);
+         constexpr size_t state_bytes = sizeof(u32) + sizeof(u64);
+-        std::array<char, 8 * state_bytes + sizeof(u32) + 3 * sizeof(bool)> state_words;
++        constexpr size_t state_tail_bytes = sizeof(u32) + 3 * sizeof(bool);
++        std::array<char, 8 * state_bytes + state_tail_bytes + 9 * sizeof(VkFormat)> state_words;
++        char* formats = state_words.data() + color_count * state_bytes + state_tail_bytes;
+         for (size_t i = 0; i < color_count; ++i) {
+             char* const dst = state_words.data() + i * state_bytes;
+             const u32 write_mask = (st.channel_mask >> (4 * i)) & 0xF;
+@@ -5397,6 +5399,9 @@ private:
+             const u64 raw = st.blend[i];
+             const u64 blend_state = enable && raw != 0 ? (raw >> 24) | (u64{1} << 63) : 0;
+             std::memcpy(dst + sizeof(write_mask), &blend_state, sizeof(blend_state));
++            const VkFormat format = st.colors[i] ? st.color_formats[i] : VK_FORMAT_UNDEFINED;
++            std::memcpy(formats, &format, sizeof(format));
++            formats += sizeof(format);
+         }
+         char* tail = state_words.data() + color_count * state_bytes;
+         const auto pack = [&tail](const auto& v) {
+@@ -5410,13 +5415,19 @@ private:
+         pack(bias);
+         pack(st.depth_clamp);
+         pack(shadow_map);
+-        put(state_words.data(), static_cast<size_t>(tail - state_words.data()));
+-        for (size_t i = 0; i < st.colors.size(); ++i) {
+-            const VkFormat f = st.colors[i] ? st.color_formats[i] : VK_FORMAT_UNDEFINED;
+-            put(&f, sizeof(f));
+-        }
+         const VkFormat depth_format = st.depth ? st.depth->info.format : VK_FORMAT_UNDEFINED;
+-        put(&depth_format, sizeof(depth_format));
++        if (color_count == st.colors.size()) {
++            std::memcpy(formats, &depth_format, sizeof(depth_format));
++            put(state_words.data(), static_cast<size_t>(formats - state_words.data()) + sizeof(depth_format));
++        } else {
++            // Keep the exact old byte order even if given more than eight targets.
++            put(state_words.data(), static_cast<size_t>(formats - state_words.data()));
++            for (size_t i = color_count; i < st.colors.size(); ++i) {
++                const VkFormat f = st.colors[i] ? st.color_formats[i] : VK_FORMAT_UNDEFINED;
++                put(&f, sizeof(f));
++            }
++            put(&depth_format, sizeof(depth_format));
++        }
+     }
+ 
+     /// Recorder (KARTRECOMP_RECORD_PIPELINES): one line per distinct pipeline CreatePipeline is asked for, space-separated
