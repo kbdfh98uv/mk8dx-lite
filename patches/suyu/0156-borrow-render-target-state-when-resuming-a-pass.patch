@@ -1,0 +1,44 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index b0b8a00..5618c40 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -5100,8 +5100,7 @@ private:
+         vk.vkCmdCopyImageToBuffer(cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, ring, 1, &copy);
+         MemoryBarrier();
+         const u32 saved_draws = pass_draws;
+-        DrawState resume = st;
+-        BeginRendering(resume);
++        BeginRendering(st);
+         pass_draws = saved_draws;
+         std::string desc = fmt::format("pass{:03} draw{} vk{} layer{} view_fmt{} ds={:#x} blend0={:#x} mask={:#x} poly={:#x} prog",
+                                        pass_index, pass_draws, static_cast<int>(img->info.format), layer,
+@@ -5209,7 +5208,8 @@ private:
+         return enabled;
+     }
+ 
+-    bool BeginRendering(DrawState& st) {
++    // Resuming a pass only needs read access to its attachment state.
++    bool BeginRendering(const PipelineWalkState& st) {
+         if (rendering) {
+             return true;
+         }
+@@ -10773,8 +10773,7 @@ private:
+         rendering = false;
+         MemoryBarrier();
+         if (!opaque_img.image && !CreateAuxImage(opaque_img, VK_FORMAT_B10G11R11_UFLOAT_PACK32, src->width, src->height, false)) {
+-            DrawState reopen = st;
+-            BeginRendering(reopen);
++            BeginRendering(st);
+             pass_draws = saved_draws;
+             return;
+         }
+@@ -10784,8 +10783,7 @@ private:
+         copy.extent = {src->width, src->height, 1};
+         vk.vkCmdCopyImage(cmd, src->image, VK_IMAGE_LAYOUT_GENERAL, opaque_img.image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+         MemoryBarrier();
+-        DrawState resume = st;
+-        BeginRendering(resume);
++        BeginRendering(st);
+         pass_draws = saved_draws;
+     }
+ 
