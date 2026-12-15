@@ -17,6 +17,9 @@ recording resets: eight frames each emit exactly five all-graphics writes.
 The probe does not issue draws using the test layout.
 Set DOT_TEST_VERTEX_BINDING=1 to verify matching prefixes, offset changes and
 recording resets against the software driver. No draw uses these vertex binds.
+Set DOT_TEST_DRAW_SCISSOR=1 to check scaled rectangles sent through the
+production memo and dynamic state to the driver. The probe records commands
+but does not issue a draw using these rectangles.
 """
 import csv
 import json
@@ -57,7 +60,8 @@ def main(build):
         index_probe = os.environ.get("DOT_TEST_INDEX_BINDING")
         push_probe = os.environ.get("DOT_TEST_PUSH_CONSTANTS")
         vertex_probe = os.environ.get("DOT_TEST_VERTEX_BINDING")
-        if index_probe or push_probe or vertex_probe:
+        scissor_probe = os.environ.get("DOT_TEST_DRAW_SCISSOR")
+        if index_probe or push_probe or vertex_probe or scissor_probe:
             renderer = next(c for c in commands if c["file"].endswith("/native_gpu/vk_shadow_backend.cpp")
                             and "mk8d-engine.dir" in c["command"])
             original = Path(renderer["file"])
@@ -85,6 +89,24 @@ def main(build):
             BindDrawVertexBuffers(1, buffers, full);
             BindDrawVertexBuffers(2, buffers, changed);
             BindDrawVertexBuffers(2, buffers, full);
+        }
+"""
+            if scissor_probe:
+                assert "scissor_memo.Reuse(st.scissor" in render_source
+                commands_probe += """
+        {
+            constexpr s32 base[]{18, 20, 848, 480};
+            constexpr s32 narrow[]{18, 20, 816, 480};
+            auto emit = [&](const s32* rect, float x) {
+                const auto sc = scissor_memo.Reuse(rect, .5f, .625f, x);
+                if (draw_dynamic.Scissor(sc)) vk.vkCmdSetScissor(cmd, 0, 1, &sc);
+            };
+            draw_dynamic.valid = 0;
+            for (int i = 0; i < 2; ++i) emit(base, 62.0f);
+            for (int i = 0; i < 2; ++i) emit(narrow, 62.0f);
+            for (int i = 0; i < 2; ++i) emit(base, 63.0f);
+            for (int i = 0; i < 2; ++i) emit(base, 62.0f);
+            draw_dynamic.valid = 0;
         }
 """
             if push_probe:

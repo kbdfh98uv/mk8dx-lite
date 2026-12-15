@@ -27,6 +27,8 @@
                     bool operator==(const VertexBind&) const = default;
                 };
                 std::vector<VertexBind> vertex_calls;
+                PFN_vkCmdSetScissor set_scissor{};
+                std::vector<std::array<uint32_t, 4>> scissor_calls;
                 PFN_vkCmdPushConstants push_constants{};
                 std::vector<std::pair<uint32_t, uint8_t>> constant_calls;
                 VkDescriptorPool pools[8]{};
@@ -70,6 +72,18 @@
                                               count>1 && buffers[0] && buffers[0]==buffers[1]});
                 p.bind_vertex(cmd,first,count,buffers,offsets);
             }
+            static VKAPI_ATTR void VKAPI_CALL SetScissor(VkCommandBuffer cmd, uint32_t first,
+                    uint32_t count, const VkRect2D* rectangles) {
+                auto& p=Probe();
+                if (count && (rectangles[0].offset.x==73 || rectangles[0].offset.x==74)) {
+                    const auto& r=rectangles[0];
+                    if (first!=0 || count!=1) std::abort();
+                    p.scissor_calls.push_back({static_cast<uint32_t>(r.offset.x),
+                                               static_cast<uint32_t>(r.offset.y),
+                                               r.extent.width,r.extent.height});
+                }
+                p.set_scissor(cmd,first,count,rectangles);
+            }
             static VKAPI_ATTR void VKAPI_CALL PushConstants(VkCommandBuffer cmd, VkPipelineLayout layout,
                                                             VkShaderStageFlags stages, uint32_t offset,
                                                             uint32_t size, const void* value) {
@@ -88,6 +102,10 @@
                 if (std::string_view{name}=="vkCmdBindVertexBuffers" && std::getenv("DOT_TEST_VERTEX_BINDING")) {
                     p.bind_vertex=reinterpret_cast<PFN_vkCmdBindVertexBuffers>(real);
                     return reinterpret_cast<PFN_vkVoidFunction>(BindVertex);
+                }
+                if (std::string_view{name}=="vkCmdSetScissor" && std::getenv("DOT_TEST_DRAW_SCISSOR")) {
+                    p.set_scissor=reinterpret_cast<PFN_vkCmdSetScissor>(real);
+                    return reinterpret_cast<PFN_vkVoidFunction>(SetScissor);
                 }
                 if (std::string_view{name}=="vkCmdPushConstants" && std::getenv("DOT_TEST_PUSH_CONSTANTS")) {
                     p.push_constants=reinterpret_cast<PFN_vkCmdPushConstants>(real);
@@ -184,6 +202,16 @@
                 if (p.vertex_calls[i]!=expected[i%3]) return 80;
             }
             std::fprintf(stderr,"DOT_VERTEX_PROBE binds=%zu\n",p.vertex_calls.size());
+        }
+        if (std::getenv("DOT_TEST_DRAW_SCISSOR")) {
+            constexpr std::array<uint32_t, 4> expected[] = {
+                {73,10,530,240},{73,10,510,240},{74,10,530,240},{73,10,530,240},
+            };
+            if (p.scissor_calls.size()!=32) return 81;
+            for (std::size_t i=0;i<p.scissor_calls.size();++i) {
+                if (p.scissor_calls[i]!=expected[i%4]) return 82;
+            }
+            std::fprintf(stderr,"DOT_SCISSOR_PROBE commands=%zu\n",p.scissor_calls.size());
         }
         if (p.created!=2) return 72;
         if (std::getenv("KARTRECOMP_NATIVE_FSR_FLIGHT_SETS")) {
