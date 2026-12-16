@@ -1,0 +1,85 @@
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1158,6 +1158,42 @@
+     u64 content_hash = 0;
+ };
+ 
++// Reuse only empty decode slots between frames. The decoded payloads and
++// overflow copy lists still die as soon as each upload is attempted.
++class PrefetchDecodeSlots {
++public:
++    static constexpr size_t Max = 16;
++    using Slot = std::optional<DecodedTexture>;
++    static_assert(Max * sizeof(Slot) <= 32 * 1024);
++
++    struct Batch {
++        explicit Batch(std::span<Slot> active) : slots(active) {}
++        Batch(const Batch&) = delete;
++        Batch& operator=(const Batch&) = delete;
++        ~Batch() {
++            // Only the exceptional path still has entries to discard.
++            for (auto& slot : slots) slot.reset();
++        }
++        Slot& operator[](size_t index) const { return slots[index]; }
++        void Finish() { slots = {}; } // the upload loop has reset every entry
++
++    private:
++        std::span<Slot> slots;
++    };
++
++    Batch Begin(size_t count) {
++        if (count > capacity) {
++            slots = std::make_unique_for_overwrite<Slot[]>(count);
++            capacity = count;
++        }
++        return Batch{{slots.get(), count}};
++    }
++
++private:
++    std::unique_ptr<Slot[]> slots;
++    size_t capacity = 0;
++};
++
+ // Preserve the old 16-bit scan's restart exclusion, including all-restart input.
+ static u32 HighestIndex16(const u8* bytes, size_t count) {
+     size_t i = 0;
+@@ -4716,7 +4752,8 @@
+         // Limit simultaneously retained decoded payloads on memory-constrained
+         // systems, without changing the decode/create order or original default.
+         static const u32 batch_limit = BoundedMemorySetting(
+-            std::getenv("KARTRECOMP_NATIVE_TEX_BATCH"), 16, 16);
++            std::getenv("KARTRECOMP_NATIVE_TEX_BATCH"), PrefetchDecodeSlots::Max,
++            PrefetchDecodeSlots::Max);
+         const size_t chunk = batch_limit;
+         size_t done = 0;
+         size_t taken = 0;
+@@ -4724,10 +4761,9 @@
+         u64 decoded_bytes = 0;
+         const u64 batch_bytes = static_cast<u64>(TextureBatchMiB()) << 20;
+         u64 next_batch_first_cost = 0; // actual estimates are always positive
+-        // Keep bounded heap storage, but construct a record only when it's
+-        // populated. Destroy each payload and its copy metadata after upload.
+-        auto decoded = std::make_unique_for_overwrite<std::optional<DecodedTexture>[]>(
+-            std::min(chunk, jobs.size()));
++        // Keep the bounded slot allocation after this frame. Each entry is
++        // reset before reuse and does not retain its decoded payload.
++        auto decoded = prefetch_decode_slots.Begin(std::min(chunk, jobs.size()));
+         while (done < jobs.size()) {
+             const size_t max_end = std::min(jobs.size(), done + chunk);
+             size_t end = max_end;
+@@ -4799,6 +4835,7 @@
+                 break;
+             }
+         }
++        decoded.Finish();
+         if (done < jobs.size()) {
+             // The rest wait for a later frame's budget, and are decoded then, from the data as it is at that time.
+             SetDeferredTextureKeys(jobs, done);
+@@ -12444,6 +12481,7 @@
+     std::mutex pre_qlock;
+     std::condition_variable pre_cv;
+     std::set<u64> pre_seen;
++    PrefetchDecodeSlots prefetch_decode_slots;
+     std::vector<u64> deferred_keys; ///< textures of the current frame's burst that wait for a later frame
+     u64 textures_deferred_frames = 0;
+     u64 skip_deferred = 0;
