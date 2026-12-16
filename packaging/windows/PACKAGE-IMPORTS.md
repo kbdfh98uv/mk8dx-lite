@@ -9,7 +9,11 @@ python3 packaging/windows/audit-package-imports.py /path/to/package > windows-im
 ```
 
 This inventories the EXEs and DLLs for the launcher, tools, engine, plug-ins,
-and the compiler executables in `toolchain/bin`. It excludes the compiler
+and the compiler executables in `toolchain/bin`. Each DLL entry lists named
+imports and ordinals in `static_symbols` when GNU objdump exposes them. An
+unrecognized member table is `null`, not an empty or verified symbol list.
+This helps flag an actual imported API for OS-specific follow-up rather than
+assuming that a familiar DLL name is enough. It excludes the compiler
 sysroot. An x86 image in this x64 package or a file that cannot be inspected
 produces a nonzero exit code. Keep the report with the exact build revision.
 

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import json
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import shutil
 import subprocess
@@ -59,8 +60,42 @@ class PackageImportsTest(unittest.TestCase):
         self.assertFalse(files["engine/game.EXE"]["delay_import_directory_present"])
         self.assertEqual(files["engine/game.EXE"]["imports"], [
             {"name": "fixture.dll", "kind": "same-directory",
-             "packaged_paths": ["engine/Fixture.DLL"]}])
+             "packaged_paths": ["engine/Fixture.DLL"], "static_symbols": [{"name": "exported"}]}])
         self.assertEqual(report, self.audit())
+
+    def test_real_ordinal_import_is_exact_or_explicitly_unavailable(self):
+        (self.base / "exports.def").write_text("EXPORTS\n exported @17 NONAME\n")
+        self.link_library(self.library)
+        self.link_app(self.app)
+        members = self.audit()["images"][1]["imports"][0]["static_symbols"]
+        raw = subprocess.check_output(["objdump", "-p", self.app], text=True)
+        if "Ordinal  Hint" in raw:
+            self.assertEqual(members, [{"ordinal": 17}])
+        else:
+            self.assertIsNone(members)
+
+    def test_old_objdump_names_unknown_rows_and_delay_boundary(self):
+        spec = spec_from_file_location("audit_package_imports", AUDIT)
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        output = """The Import Tables (interpreted .idata section contents)
+ DLL Name: KERNELBASE.dll
+ vma: Hint/Ord Member-Name Bound-To
+ 6070 19 MapViewOfFile3
+
+ DLL Name: Other.dll
+ vma: Hint/Ord Member-Name Bound-To
+ 8080 0 NamedExport
+ 8088 unsupported member layout
+
+The Delay Import Tables
+ DLL Name: Other.dll
+ vma: Hint/Ord Member-Name Bound-To
+ 8080 0 Later
+"""
+        expected = {"kernelbase.dll": [("name", "MapViewOfFile3")], "other.dll": None}
+        self.assertEqual(module.static_import_symbols(output), expected)
+        self.assertEqual(module.static_import_symbols(output.replace("\n", "\r\n")), expected)
 
     def test_elsewhere_then_external(self):
         tools = self.pkg / "tools"

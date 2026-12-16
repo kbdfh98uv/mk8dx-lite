@@ -20,7 +20,7 @@ secur32 setupapi shell32 shlwapi user32 userenv uxtheme version
 winhttp wininet winmm winspool wintrust ws2_32 wtsapi32
 """.split())
 FORMAT = re.compile(r"\bfile format (\S+)\s*$", re.MULTILINE)
-IMPORT = re.compile(r"^\s*DLL Name:\s*(\S+)\s*$", re.MULTILINE)
+IMPORT = re.compile(r"^[ \t]*DLL Name:[ \t]*(\S+)[ \t]*\r?$", re.MULTILINE)
 DELAY = re.compile(r"^Entry d\s+([a-fA-F0-9]+)\s+([a-fA-F0-9]+)\s+Delay Import", re.MULTILINE)
 STATIC_TABLE = re.compile(r"^Entry 1\s+([a-fA-F0-9]+)\s+([a-fA-F0-9]+)\s+Import Directory", re.MULTILINE)
 
@@ -28,6 +28,54 @@ STATIC_TABLE = re.compile(r"^Entry 1\s+([a-fA-F0-9]+)\s+([a-fA-F0-9]+)\s+Import 
 EMPTY_IMPORT = re.compile(
     r"^\s*[0-9a-fA-F]+\s+(?:0{8}\s+){4}0{8}\s*$", re.MULTILINE,
 )
+
+
+# Binutils 2.44 prints separate ordinal and hint columns; older GNU
+# versions emit just a single numeric column for named imports.
+IMPORT_TABLE = re.compile(r"^The Import Tables .*?$", re.MULTILINE)
+STATIC_END = re.compile(r"^(?:The |PE File |Sections:)", re.MULTILINE)
+SYMBOL_MODERN = re.compile(r"^\s+[0-9a-fA-F]+\s+(\d+|<none>)\s+(\d+|<none>)\s+(\S+)(?:\s+.*)?$")
+SYMBOL_CLASSIC = re.compile(r"^\s+[0-9a-fA-F]+\s+\d+\s+(\S+)$")
+
+
+def static_import_symbols(output):
+    """Return static DLL names mapped to member records (None if unparsed)."""
+    section = IMPORT_TABLE.search(output)
+    if not section:
+        return {}
+    end = STATIC_END.search(output, section.end())
+    block = output[section.end():end.start() if end else len(output)]
+    descriptors = list(IMPORT.finditer(block))
+    members = {}
+    for i, match in enumerate(descriptors):
+        finish = descriptors[i + 1].start() if i + 1 < len(descriptors) else len(block)
+        lines = block[match.end():finish].lstrip("\r\n").splitlines()
+        name = match[1].casefold()
+        entries = []
+        known = False
+        for line in lines:
+            if not line.strip():
+                break
+            if "Member-Name" in line and ("Hint" in line or "Ordinal" in line):
+                known = True
+                continue
+            if not known:
+                continue
+            modern = SYMBOL_MODERN.fullmatch(line)
+            classic = SYMBOL_CLASSIC.fullmatch(line)
+            if modern and modern[1] != "<none>" and modern[2] == modern[3] == "<none>":
+                key = ("ordinal", int(modern[1]))
+            elif modern and modern[1] == "<none>" and modern[2] != "<none>" and modern[3] != "<none>":
+                key = ("name", modern[3])
+            elif classic and classic[1] != "<none>":
+                key = ("name", classic[1])
+            else:
+                known = False
+                break
+            entries.append(key)
+        existing = members.get(name, [])
+        members[name] = sorted(set(existing + entries)) if known and entries and existing is not None else None
+    return members
 
 
 def inspect(objdump, path):
@@ -39,7 +87,7 @@ def inspect(objdump, path):
     fmt, table = FORMAT.search(proc.stdout), STATIC_TABLE.search(proc.stdout)
     if proc.returncode or not fmt or not fmt[1].startswith("pei-") or not table:
         raise ValueError("objdump could not read this PE image")
-    imports = sorted({m.casefold() for m in IMPORT.findall(proc.stdout)})
+    imports = static_import_symbols(proc.stdout)
     if int(table[1], 16) and not imports and not EMPTY_IMPORT.search(proc.stdout):
         raise ValueError("static import table exists but objdump did not list its imports")
     delay = DELAY.search(proc.stdout)
@@ -75,7 +123,7 @@ def inventory(root, objdump):
         if fmt != "pei-x86-64":
             problems.append({"path": name, "issue": "expected x64 PE image"})
         entries = []
-        for dll in imports:
+        for dll, symbols in sorted(imports.items()):
             candidates = by_name.get(dll, [])
             if candidates:
                 kind = ("same-directory" if any(p.parent == rel.parent for p in candidates)
@@ -89,7 +137,8 @@ def inventory(root, objdump):
             else:
                 kind = "unclassified-external"
             entries.append({"name": dll, "kind": kind,
-                            "packaged_paths": [p.as_posix() for p in candidates]})
+                            "packaged_paths": [p.as_posix() for p in candidates],
+                            "static_symbols": None if symbols is None else [dict([x]) for x in symbols]})
         images.append({"path": name, "format": fmt,
                        "delay_import_directory_present": delay, "imports": entries})
     return {"images": images, "problems": problems}
