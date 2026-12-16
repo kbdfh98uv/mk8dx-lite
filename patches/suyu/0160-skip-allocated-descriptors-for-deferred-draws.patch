@@ -1,0 +1,29 @@
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -6407,6 +6407,13 @@
+             }
+             writes.push_back(w);
+         }
++        // Texture resolution can defer the whole draw. Do not consume a
++        // descriptor set or populate the cache for work that won't be issued.
++        if (hit_deferred) {
++            hit_deferred = false;
++            ++skip_deferred;
++            return false;
++        }
+         if (!prog->push) {
+             std::string& key = draw_descriptor_key;
+             BuildAllocatedDescriptorKey(key, prog->set_layout, writes);
+@@ -6437,12 +6444,6 @@
+                 if (reuse_last_allocated_set && !writes.empty()) allocated_descriptor_memo.last = &*it;
+             }
+         }
+-
+-        if (hit_deferred) {
+-            hit_deferred = false;
+-            ++skip_deferred;
+-            return false;
+-        }
+         if (!BeginRendering(st)) {
+             ++skip_no_target;
+             return false;
