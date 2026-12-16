@@ -1,0 +1,64 @@
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4360,25 +4360,41 @@
+     // Small bursts stay on the stack; large ones use the existing dense
+     // hash-set dependency instead of one allocation per key. Only membership
+     // matters here: tex_jobs remains the sole source of upload order.
++    using PrefetchDenseKeys = ankerl::unordered_dense::set<u64>;
++
+     class PrefetchTextureKeySet {
+     public:
++        explicit PrefetchTextureKeySet(std::optional<PrefetchDenseKeys>& scratch) : dense(scratch) {}
++        PrefetchTextureKeySet(const PrefetchTextureKeySet&) = delete;
++        PrefetchTextureKeySet& operator=(const PrefetchTextureKeySet&) = delete;
++        ~PrefetchTextureKeySet() {
++            if (!dense) return;
++            if (!using_dense || dense->bucket_count() > 2048) {
++                dense.reset();
++            } else {
++                dense->clear();
++            }
++        }
++
+         bool Insert(u64 key) {
+-            if (dense) return dense->insert(key).second;
++            if (using_dense) return dense->insert(key).second;
+             const auto end = small.begin() + count;
+             if (std::find(small.begin(), end, key) != end) return false;
+             if (count < small.size()) {
+                 small[count++] = key;
+                 return true;
+             }
+-            dense.emplace(size_t{16});
++            if (!dense) dense.emplace(size_t{16});
+             dense->insert(small.begin(), small.end());
++            using_dense = true;
+             return dense->insert(key).second;
+         }
+ 
+     private:
+         std::array<u64, 8> small;
+         size_t count = 0;
+-        std::optional<ankerl::unordered_dense::set<u64>> dense;
++        bool using_dense = false;
++        std::optional<PrefetchDenseKeys>& dense;
+     };
+ 
+     struct PrefetchTextureJob {
+@@ -4448,7 +4464,7 @@
+         // Membership only: discovery order is kept in tex_jobs, never in these sets.
+         static const bool no_prefetch = std::getenv("KARTRECOMP_NATIVE_NOPREFETCH") != nullptr;
+         TextureIdSet seen_ids;
+-        PrefetchTextureKeySet tex_keys;
++        PrefetchTextureKeySet tex_keys{prefetch_key_scratch};
+         PrefetchTextureJobs tex_jobs{prefetch_job_scratch};
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+@@ -12504,6 +12520,7 @@
+     std::mutex pre_qlock;
+     std::condition_variable pre_cv;
+     std::set<u64> pre_seen;
++    std::optional<PrefetchDenseKeys> prefetch_key_scratch;
+     std::vector<PrefetchTextureJob> prefetch_job_scratch;
+     PrefetchDecodeSlots prefetch_decode_slots;
+     std::vector<u64> deferred_keys; ///< textures of the current frame's burst that wait for a later frame
