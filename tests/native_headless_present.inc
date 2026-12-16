@@ -30,7 +30,12 @@
                 PFN_vkCmdSetScissor set_scissor{};
                 std::vector<std::array<uint32_t, 4>> scissor_calls;
                 PFN_vkCmdPushConstants push_constants{};
-                std::vector<std::pair<uint32_t, uint8_t>> constant_calls;
+                struct ConstantCall {
+                    uint32_t size{};
+                    std::array<uint8_t, 48> bytes{};
+                    bool operator==(const ConstantCall&) const = default;
+                };
+                std::vector<ConstantCall> constant_calls;
                 VkDescriptorPool pools[8]{};
                 unsigned created{}, allocated{}, resets{};
                 bool is_flight(VkDescriptorPool p) const {
@@ -88,8 +93,12 @@
                                                             VkShaderStageFlags stages, uint32_t offset,
                                                             uint32_t size, const void* value) {
                 auto& p=Probe();
-                if (stages==VK_SHADER_STAGE_ALL_GRAPHICS && offset==0)
-                    p.constant_calls.emplace_back(size, *static_cast<const uint8_t*>(value));
+                if (stages==VK_SHADER_STAGE_ALL_GRAPHICS && offset==0) {
+                    PoolProbe::ConstantCall call{size};
+                    if (size > call.bytes.size()) std::abort();
+                    std::memcpy(call.bytes.data(), value, size);
+                    p.constant_calls.push_back(call);
+                }
                 p.push_constants(cmd,layout,stages,offset,size,value);
             }
             static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL DeviceFn(VkDevice d,const char* name) {
@@ -107,7 +116,8 @@
                     p.set_scissor=reinterpret_cast<PFN_vkCmdSetScissor>(real);
                     return reinterpret_cast<PFN_vkVoidFunction>(SetScissor);
                 }
-                if (std::string_view{name}=="vkCmdPushConstants" && std::getenv("DOT_TEST_PUSH_CONSTANTS")) {
+                if (std::string_view{name}=="vkCmdPushConstants" &&
+                    (std::getenv("DOT_TEST_PUSH_CONSTANTS") || std::getenv("DOT_TEST_PASS_PUSH"))) {
                     p.push_constants=reinterpret_cast<PFN_vkCmdPushConstants>(real);
                     return reinterpret_cast<PFN_vkVoidFunction>(PushConstants);
                 }
@@ -186,13 +196,30 @@
             }
             std::fprintf(stderr,"DOT_INDEX_PROBE binds=%zu\n",p.index_calls.size());
         }
-        if (std::getenv("DOT_TEST_PUSH_CONSTANTS")) {
-            constexpr std::pair<uint32_t, uint8_t> expected[] = {{48,0},{48,1},{4,7},{48,1},{48,0}};
+        if (std::getenv("DOT_TEST_PUSH_CONSTANTS") || std::getenv("DOT_TEST_PASS_PUSH")) {
+            using Call = FixtureSurface::PoolProbe::ConstantCall;
+            const bool pass = std::getenv("DOT_TEST_PASS_PUSH") != nullptr;
+            auto block = [&](uint8_t first, float factor, float width, float height) {
+                Call c{48};
+                c.bytes[0] = first;
+                if (pass) {
+                    c.bytes[12] = first ? 0xa5 : 0;
+                    // Independent shader ABI offsets, not derived from DrawPassPush.
+                    const float area[]{width, height, 0.f, 0.f};
+                    std::memcpy(c.bytes.data() + 24, &factor, sizeof(factor));
+                    std::memcpy(c.bytes.data() + 32, area, sizeof(area));
+                }
+                return c;
+            };
+            const auto a = block(0, .5f, 854.f, 480.f);
+            const auto b = block(1, .5f, 854.f, 480.f);
+            const Call expected[]{a, b, Call{4, {7}}, b, pass ? block(1, 2.f, 640.f, 360.f) : a};
             if (p.constant_calls.size()!=40) return 77;
             for (std::size_t i=0;i<p.constant_calls.size();++i) {
                 if (p.constant_calls[i]!=expected[i%5]) return 78;
             }
-            std::fprintf(stderr,"DOT_PUSH_PROBE writes=%zu\n",p.constant_calls.size());
+            std::fprintf(stderr, "DOT_PUSH_PROBE writes=%zu full=%zu\n",
+                         p.constant_calls.size(), p.constant_calls.size() * 4 / 5);
         }
         if (std::getenv("DOT_TEST_VERTEX_BINDING")) {
             using VertexBind = FixtureSurface::PoolProbe::VertexBind;

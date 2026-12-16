@@ -12,6 +12,8 @@ resets across two fenced flight pools. The default path requires zero of both.
 Set DOT_TEST_INDEX_BINDING=1 to exercise the production index-binding wrapper
 on the real test driver; 64 requests must yield 32 calls across eight presents.
 This records binds but does not submit an indexed draw.
+Set DOT_TEST_PASS_PUSH=1 to check complete pass-dependent payloads at the
+Vulkan driver boundary (no game shader or race).
 Set DOT_TEST_PUSH_CONSTANTS=1 to check byte changes, partial writes, and
 recording resets: eight frames each emit exactly five all-graphics writes.
 The probe does not issue draws using the test layout.
@@ -119,7 +121,8 @@ def main(build):
         subprocess.run(cmd, cwd=recipe["directory"], check=True, timeout=180)
         replacement = None
         index_probe = os.environ.get("DOT_TEST_INDEX_BINDING")
-        push_probe = os.environ.get("DOT_TEST_PUSH_CONSTANTS")
+        pass_push_probe = os.environ.get("DOT_TEST_PASS_PUSH")
+        push_probe = os.environ.get("DOT_TEST_PUSH_CONSTANTS") or pass_push_probe
         vertex_probe = os.environ.get("DOT_TEST_VERTEX_BINDING")
         scissor_probe = os.environ.get("DOT_TEST_DRAW_SCISSOR")
         allocated_probe = os.environ.get("DOT_TEST_ALLOCATED_SET")
@@ -193,6 +196,35 @@ def main(build):
             info.pPushConstantRanges=&range;
             if (vk.vkCreatePipelineLayout(device,&info,nullptr,&fixture_push_layout)!=VK_SUCCESS) std::abort();
         }
+"""
+                if pass_push_probe:
+                    assert "DrawPassPush draw_pass_push;" in render_source
+                    commands_probe += """
+        {
+            DrawPassPush::TextureBits bits{};
+            draw_pass_push.Prepare(2.0f, 854, 480);
+            auto emit = [&] {
+                PushDrawConstants(fixture_push_layout, draw_pass_push.ForDraw(bits));
+            };
+            emit();
+            emit();
+            bits[0] = 1;
+            bits[3] = 0xa5;
+            emit();
+            emit();
+            const std::array<u8, 4> partial{7, 0, 0, 0};
+            WriteOtherPushConstants(fixture_push_layout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 4,
+                                    partial.data());
+            emit();
+            emit();
+            draw_pass_push.Prepare(0.5f, 640, 360);
+            // Keep texture words fixed: changing the pass alone must trigger a write.
+            emit();
+            emit();
+        }
+"""
+                else:
+                    commands_probe += """
         {
             DrawPushState::Payload value{};
             PushDrawConstants(fixture_push_layout,value);
