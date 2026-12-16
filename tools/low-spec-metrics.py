@@ -4,6 +4,7 @@
 import argparse
 from bisect import bisect_right
 import csv
+import hashlib
 import json
 import math
 import os
@@ -204,12 +205,24 @@ def process_stat(pid, proc):
         return None
 
 
+def linux_boot_fingerprint(proc):
+    """Identify a boot without recording the raw kernel ID or a stable host ID."""
+    try:
+        raw_id = (proc / 'sys/kernel/random/boot_id').read_text(encoding='ascii').strip().lower()
+    except (OSError, UnicodeError):
+        return None
+    if not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', raw_id):
+        return None
+    return hashlib.sha256(raw_id.encode('ascii')).hexdigest()
+
+
 def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
     """Collect aligned process-tree PSS, DRM counters and host pressure."""
     initial = process_stat(pid, proc)
     if initial is None:
         raise ValueError('engine PID is not readable or no longer running')
     identity = initial[0]
+    boot_fingerprint = linux_boot_fingerprint(proc)
     ticks_per_second = os.sysconf('SC_CLK_TCK')
     started = time.monotonic()
     count = 0
@@ -234,6 +247,7 @@ def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
             row = dict(elapsed_s=round(begin-started, 3), sample_ms=round((end-begin)*1000, 3),
                        monotonic_ns=monotonic_ns, sample_cpu_ns=sample_cpu_ns,
                        sampler_sleep_s=interval, memory=memory, gpu=gpu, host_swap=host_swap,
+                       linux_boot_fingerprint=boot_fingerprint,
                        engine_cpu=dict(pid=pid, start_ticks=identity, ticks=stat[1] + stat[2],
                                        user_ticks=stat[1], system_ticks=stat[2],
                                        ticks_per_second=ticks_per_second),
@@ -614,6 +628,8 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     swap_io_samples = 0
     swap_config = None
     swap_config_samples = 0
+    boot_fingerprint = None
+    boot_samples = 0
     zram_samples = []
     drm_identity = None
     drm_bytes = []
@@ -672,6 +688,14 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                         raise ValueError('sampler sleep interval changes inside the capture window')
                 else:
                     missing_sleep = True
+                boot = row.get('linux_boot_fingerprint')
+                if boot is not None:
+                    if not isinstance(boot, str) or not re.fullmatch(r'[0-9a-f]{64}', boot):
+                        raise ValueError('invalid Linux boot fingerprint')
+                    if boot_fingerprint is not None and boot != boot_fingerprint:
+                        raise ValueError('Linux boot differs within the capture window')
+                    boot_fingerprint = boot
+                    boot_samples += 1
                 config, zram = host_swap_reading(row.get('host_swap'))
                 if config is not None:
                     if swap_config is not None and config != swap_config:
@@ -825,6 +849,8 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
             result[field]['sampled_s'] = end_t - start_t
     if sleeps and missing_sleep:
         raise ValueError(f'{path}: incomplete sampler sleep metadata inside the capture window')
+    result['linux_boot'] = dict(fingerprint=boot_fingerprint, samples=boot_samples,
+                                complete=boot_samples == len(pss))
     result['sampling_cadence'] = dict(requested_sleep_s=next(iter(sleeps), None),
                                       observed_median_gap_s=statistics.median(sample_gaps),
                                       observed_max_gap_s=max(sample_gaps))
@@ -939,6 +965,10 @@ def resource_deltas(a, b, *, cpu, drm=False):
 
 
 def comparable_sampling(left, right):
+    boots = [run['linux_boot'] for run in left + right]
+    known_boots = {boot['fingerprint'] for boot in boots if boot['fingerprint'] is not None}
+    if len(known_boots) > 1:
+        raise ValueError('Linux boot differs between runs; compare on the same host without rebooting')
     configs = {run['host_swap']['configuration'] for run in left + right
                if run['host_swap']['configuration'] is not None}
     if len(configs) > 1:
@@ -947,6 +977,9 @@ def comparable_sampling(left, right):
     sleeps.discard(None)  # Existing captures did not record the sleep interval.
     if len(sleeps) > 1:
         raise ValueError('sampler sleep interval differs between runs; use the same --interval')
+    return dict(all_samples_matched=bool(known_boots) and all(boot['complete'] for boot in boots),
+                runs_with_complete_metadata=sum(boot['complete'] for boot in boots),
+                total_runs=len(boots))
 
 
 def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
@@ -956,9 +989,9 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
     require_independent_files(paths)
     a = [resource_stats(path, start, end, max_gap, cpu=cpu) for path in baseline]
     b = [resource_stats(path, start, end, max_gap, cpu=cpu) for path in candidate]
-    comparable_sampling(a, b)
+    linux_boot = comparable_sampling(a, b)
     metrics = resource_deltas(a, b, cpu=cpu)
-    result = dict(window_s=[start, end], max_gap_s=max_gap, baseline_samples=[r['samples'] for r in a],
+    result = dict(window_s=[start, end], max_gap_s=max_gap, linux_boot=linux_boot, baseline_samples=[r['samples'] for r in a],
                   candidate_samples=[r['samples'] for r in b], metrics=metrics,
                   baseline_cadence=[r['sampling_cadence'] for r in a],
                   candidate_cadence=[r['sampling_cadence'] for r in b],
@@ -1029,7 +1062,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
     pacing = compare_runs(frames[:len(a)], frames[len(a):])
     left = [run['resources'] for run in a]
     right = [run['resources'] for run in b]
-    comparable_sampling(left, right)
+    linux_boot = comparable_sampling(left, right)
     if drm and len({run['drm_memory']['device'] for run in left + right}) != 1:
         raise ValueError('DRM device differs between runs; compare the same hardware')
     if drm_engine and len({(run['drm_engine']['device'], run['drm_engine']['capacity'])
@@ -1062,6 +1095,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                                 engine_page_faults=run['resources']['engine_page_faults'])
                            for run in runs]
     return dict(max_gap_s=max_gap, max_sampler_p95_ms=max_sampler_p95_ms, pacing=pacing,
+                linux_boot=linux_boot,
                 resources=resource_deltas(left, right, cpu=True, drm=drm is not None), runs=metadata,
                 drm_memory_counter=drm[2] if drm else None,
                 drm_engine_counter=drm_engine[2] if drm_engine else None,

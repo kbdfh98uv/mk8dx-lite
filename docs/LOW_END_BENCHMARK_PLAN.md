@@ -114,7 +114,11 @@ python3 tools/low-spec-metrics.py resources ENGINE_PID run-resources.jsonl --sec
 
 Each row samples PSS, swap, per-DRM-client GPU counters and system pressure from one process-tree snapshot. Use `elapsed_s` for the capture timeline and `sample_ms` to check wall time spent sampling. `sample_cpu_ns` records sampler process CPU time during the read, not CPU charged to the engine. Treat the largest PSS sample as a sampled peak, not a high-water mark. On integrated graphics, DRM memory can overlap system RAM; don't add it to PSS. Empty DRM counters do not mean zero GPU memory. Resource rows are not individual frame measurements.
 
-On Linux, collect both logs with the same engine process on the same host and boot. With current builds, pair the selected frame range with the resource samples on the shared monotonic clock:
+On Linux, collect both logs with the same engine process on the same host and boot.
+The resource sampler records a fingerprint of the random Linux boot ID, not the raw ID or a persistent machine identifier.
+Resource and joint A/B comparisons reject conflicting fingerprints, including mixed captures after a reboot.
+Older or partial captures still work, but `linux_boot.all_samples_matched` is false when any included sample lacks the fingerprint.
+This check applies to resource logs; still verify that each present log came from the same engine run. With current builds, pair the selected frame range with the resource samples on the shared monotonic clock:
 
 ```sh
 python3 tools/low-spec-metrics.py timeline run-present.csv run-resources.jsonl --first 1000 --last 4000 --max-gap 1.5

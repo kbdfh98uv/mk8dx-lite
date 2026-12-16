@@ -142,6 +142,23 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(result['swap_used_kib'], 300)
             self.assertEqual(result['pswpout_pages'], 9)
 
+    def test_boot_fingerprint_reads_only_ephemeral_kernel_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            self.assertIsNone(metrics.linux_boot_fingerprint(proc))
+            boot = proc / 'sys/kernel/random/boot_id'
+            boot.parent.mkdir(parents=True)
+            raw = '01234567-890a-4bcd-8ef0-123456789abc'
+            boot.write_text(raw + '\n')
+            known = metrics.linux_boot_fingerprint(proc)
+            self.assertRegex(known, r'^[0-9a-f]{64}$')
+            self.assertNotIn(raw, known)
+            boot.write_text(raw.upper() + '\n')
+            self.assertEqual(metrics.linux_boot_fingerprint(proc), known)
+            for invalid in (b'not-a-uuid', b'\xff'):
+                boot.write_bytes(invalid)
+                self.assertIsNone(metrics.linux_boot_fingerprint(proc))
+
     def test_resource_capture_uses_one_tree_per_row(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp)
@@ -158,14 +175,17 @@ class MetricsTests(unittest.TestCase):
             (proc / 'meminfo').write_text('MemAvailable: 4096 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n')
             (proc / 'vmstat').write_text('pswpin 0\npswpout 0\n')
             output = proc / 'capture.jsonl'
-            with patch.object(metrics, 'descendants', wraps=metrics.descendants) as scan, \
+            with patch.object(metrics, 'linux_boot_fingerprint', return_value='a' * 64) as boot, \
+                 patch.object(metrics, 'descendants', wraps=metrics.descendants) as scan, \
                  patch.object(metrics.time, 'monotonic', side_effect=[0, .1, .105, 1.1]), \
                  patch.object(metrics.time, 'process_time_ns', side_effect=[500, 700_500]):
                 self.assertEqual(metrics.capture_resources(10, output, 1, 1, proc), 1)
             scan.assert_called_once_with(10, proc)
+            boot.assert_called_once_with(proc)
             row = json.loads(output.read_text())
             self.assertEqual((row['elapsed_s'], row['sample_ms']), (.1, 5))
             self.assertEqual(row['sampler_sleep_s'], 1)
+            self.assertEqual(row['linux_boot_fingerprint'], 'a' * 64)
             self.assertEqual(row['sample_cpu_ns'], 700_000)
             self.assertEqual(row['memory']['pss_kib'], 200)
             self.assertEqual(row['memory']['pss_components_kib'], dict(anon=21, file=159, shmem=18))
@@ -233,12 +253,51 @@ class MetricsTests(unittest.TestCase):
                     self.assertIsNone(report['pss_composition'])
                     self.assertEqual(report['peak_pss_kib'], 1004)
 
+    @staticmethod
+    def write_boot_fingerprints(path, values):
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        values = list(values)
+        if len(values) != len(rows):
+            raise AssertionError('test requires one fingerprint per sample')
+        for row, value in zip(rows, values):
+            row['linux_boot_fingerprint'] = value
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+    def test_resource_comparison_checks_boot_across_runs_and_inside_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = [self.resource_file(root / f'a{i}', 1000+i) for i in range(3)]
+            b = [self.resource_file(root / f'b{i}', 900+i) for i in range(3)]
+            same, other = 'a' * 64, 'b' * 64
+            for path in a + b:
+                # Values before and after the selected interval are irrelevant.
+                self.write_boot_fingerprints(path, [other, same, same, same, same, other])
+            result = self.assert_boot_report(a, b, matched=True, complete=6)
+            self.assertNotIn(same, json.dumps(result))
+            self.write_boot_fingerprints(a[0], [None, same, None, same, same, None])
+            self.assert_boot_report(a, b, matched=False, complete=5)
+            self.write_boot_fingerprints(b[0], [other] * 6)
+            with self.assertRaisesRegex(ValueError, 'Linux boot differs between runs'):
+                metrics.compare_resources(a, b, 1, 5, 1.5)
+            for value, message in ((other, 'Linux boot differs within'), ('malformed', 'invalid Linux boot')):
+                self.write_boot_fingerprints(a[0], [same, same, value, same, same, same])
+                with self.assertRaisesRegex(ValueError, message):
+                    metrics.resource_stats(a[0], 1, 5, 1.5)
+
+    def assert_boot_report(self, a, b, *, matched, complete):
+        result = metrics.compare_resources(a, b, 1, 5, 1.5)
+        self.assertEqual(result['linux_boot'], dict(all_samples_matched=matched,
+                                                   runs_with_complete_metadata=complete, total_runs=6))
+        return result
+
     def test_resource_comparison_uses_window_and_handles_zero_swap(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             a = [self.resource_file(root / f'a{i}', 1000+i) for i in range(3)]
             b = [self.resource_file(root / f'b{i}', 900+i, missing_at=0) for i in range(3)]
             result = metrics.compare_resources(a, b, 1, 5, 1.5)
+            self.assertFalse(result['linux_boot']['all_samples_matched'])
+            self.assertEqual(result['linux_boot']['runs_with_complete_metadata'], 0)
             self.assertEqual(result['candidate_samples'], [4, 4, 4])
             self.assertEqual(result['baseline_pss_composition'], [None]*3)
             self.assertEqual(result['baseline_host_swap_io'], [None]*3)
@@ -428,6 +487,18 @@ class MetricsTests(unittest.TestCase):
                 self.write_sampler_sleep(resources, values)
                 with self.assertRaisesRegex(ValueError, error):
                     metrics.timeline(present, resources, 10, 210, .75)
+
+    def test_joint_comparison_reports_boot_coverage_and_rejects_a_reboot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pairs = [self.matched_capture(Path(tmp), i, fast=i >= 3) for i in range(6)]
+            for _, path in pairs:
+                self.write_boot_fingerprints(path, ['a' * 64] * 11)
+            result = metrics.compare_timeline(pairs[:3], pairs[3:], 10, 210, .75)
+            self.assertEqual(result['linux_boot'], dict(all_samples_matched=True,
+                                                       runs_with_complete_metadata=6, total_runs=6))
+            self.write_boot_fingerprints(pairs[-1][1], ['b' * 64] * 11)
+            with self.assertRaisesRegex(ValueError, 'Linux boot differs between runs'):
+                metrics.compare_timeline(pairs[:3], pairs[3:], 10, 210, .75)
 
     def test_ab_rejects_mismatched_sampling_even_with_valid_timestamp_coverage(self):
         with tempfile.TemporaryDirectory() as tmp:
