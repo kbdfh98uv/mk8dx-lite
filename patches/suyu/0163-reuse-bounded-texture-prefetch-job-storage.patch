@@ -1,0 +1,47 @@
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4386,13 +4386,24 @@
+         Tegra::Texture::TICEntry second;
+     };
+ 
+-    // Preserve discovery order without allocating for small bursts. Larger
+-    // bursts continue in a single contiguous vector, released after the frame.
++    // Small bursts use inline storage. Reuse the overflow across consecutive
++    // busy frames, but drop it after an inline frame or an exceptional peak.
+     class PrefetchTextureJobs {
+         std::array<PrefetchTextureJob, 8> small;
+         size_t count = 0;
+-        std::vector<PrefetchTextureJob> overflow;
++        static constexpr size_t retain_bytes = 64 * 1024;
++        std::vector<PrefetchTextureJob>& overflow;
+     public:
++        explicit PrefetchTextureJobs(std::vector<PrefetchTextureJob>& scratch) : overflow(scratch) {}
++        PrefetchTextureJobs(const PrefetchTextureJobs&) = delete;
++        PrefetchTextureJobs& operator=(const PrefetchTextureJobs&) = delete;
++        ~PrefetchTextureJobs() {
++            overflow.clear();
++            if (count <= small.size() || overflow.capacity() > retain_bytes / sizeof(PrefetchTextureJob)) {
++                std::vector<PrefetchTextureJob>{}.swap(overflow);
++            }
++        }
++
+         void Push(u64 key, const Tegra::Texture::TICEntry& tic) {
+             if (count <= small.size()) {
+                 if (count < small.size()) {
+@@ -4438,7 +4449,7 @@
+         static const bool no_prefetch = std::getenv("KARTRECOMP_NATIVE_NOPREFETCH") != nullptr;
+         TextureIdSet seen_ids;
+         PrefetchTextureKeySet tex_keys;
+-        PrefetchTextureJobs tex_jobs;
++        PrefetchTextureJobs tex_jobs{prefetch_job_scratch};
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+             switch (c.op) {
+@@ -12493,6 +12504,7 @@
+     std::mutex pre_qlock;
+     std::condition_variable pre_cv;
+     std::set<u64> pre_seen;
++    std::vector<PrefetchTextureJob> prefetch_job_scratch;
+     PrefetchDecodeSlots prefetch_decode_slots;
+     std::vector<u64> deferred_keys; ///< textures of the current frame's burst that wait for a later frame
+     u64 textures_deferred_frames = 0;
