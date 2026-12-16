@@ -24,6 +24,7 @@ production memo and dynamic state to the driver. The probe records commands
 but does not issue a draw using these rectangles.
 DOT_TEST_ALLOCATED_SET=0/1 exercises the actual allocated-set lookup and Vulkan
 UBO update per frame with the last-key memo off/on, without a shader draw.
+The deferral guard must also skip 16 synthetic UBO requests per frame.
 """
 import csv
 import json
@@ -41,8 +42,12 @@ HERE = Path(__file__).resolve().parent
 def add_allocated_set_probe(source):
     """Run the production lookup/allocation block with an ordinary Vulkan UBO."""
     start = source.index("            std::string& key = draw_descriptor_key;")
-    stop = source.index("\n        }\n\n        if (hit_deferred)", start)
+    stop = source.index("\n        }", start)
     block = source[start:stop]
+    guard_start = source.rindex("        if (hit_deferred) {", 0, start)
+    guard_end = source.index("\n        if (!prog->push) {", guard_start)
+    guard = source[guard_start:guard_end]
+    assert "++skip_deferred" in guard and "return false" in guard
     assert "allocated_descriptor_memo.Find" in block and "AllocateFlightDescriptors" in block
     counter = "        const AllocatedDescriptorCache::value_type* last = nullptr;"
     hit = "            if (last && last->first == key) return last->second;"
@@ -71,7 +76,8 @@ def add_allocated_set_probe(source):
             const auto* prog = &fixture_program;
             const u32 before = allocated_descriptor_memo.fixture_fast_hits;
             const u64 regular_hits = descriptor_cache_hits;
-            auto resolve = [&](VkDeviceSize offset, VkDescriptorSet& set) {
+            u32 skip_deferred = 0;
+            auto resolve = [&](VkDeviceSize offset, VkDescriptorSet& set, bool hit_deferred = false) {
                 const VkDescriptorBufferInfo buffer{ring, offset, 16};
                 std::vector<VkWriteDescriptorSet> writes(1);
                 auto& write = writes.front();
@@ -79,10 +85,16 @@ def add_allocated_set_probe(source):
                 write.descriptorCount = 1;
                 write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
                 write.pBufferInfo = &buffer;
-""" + block + """
+""" + guard + "\n" + block + """
                 return true;
             };
             const VkDeviceSize second = ubo_align;
+            for (u32 i = 0; i < 16; ++i) {
+                VkDescriptorSet deferred = VK_NULL_HANDLE;
+                if (resolve(i * second, deferred, true) || deferred) std::abort();
+            }
+            if (skip_deferred != 16 || !descriptor_cache.empty() || allocated_descriptor_memo.last ||
+                descriptor_cache_hits != regular_hits) std::abort();
             const VkDeviceSize offsets[]{0, 0, second, second, 0, 0};
             VkDescriptorSet sets[6]{};
             for (u32 i = 0; i < 6; ++i)
