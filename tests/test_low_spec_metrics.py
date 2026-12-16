@@ -574,6 +574,48 @@ class MetricsTests(unittest.TestCase):
                 metrics.resource_stats(path, 1, 5, 1.5)
 
     @staticmethod
+    def write_swap_config(path, values):
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for row, value in zip(rows, values):
+            row['host_swap'] = value
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+    def test_zram_peak_is_host_context_and_excludes_outside_samples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.resource_file(Path(tmp) / 'resources', 1000)
+
+            def zram(allocated, name='zram0'):
+                return dict(type='partition', size_kib=64, priority=100,
+                            zram_device=name, zram_allocated_bytes=allocated)
+
+            # Different row ordering is fine. A sample with only one of two
+            # allocations readable cannot set the aggregate zram peak.
+            self.write_swap_config(path, [
+                [], [zram(30), zram(8, 'zram1')], [zram(300), zram(None, 'zram1')],
+                [zram(32, 'zram1'), zram(10)], [zram(0), zram(0, 'zram1')], []])
+            sample = metrics.resource_stats(path, 1, 5, 1.5)
+            self.assertEqual(sample['host_swap']['peak_zram_allocated_bytes'], 42)
+            self.assertEqual(sample['host_swap']['zram_allocation_samples'], 3)
+            self.assertEqual(sample['peak_swap_pss_kib'], 0)
+
+    def test_host_swap_change_rejects_window_or_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            one = self.resource_file(Path(tmp) / 'one', 1000)
+            two = self.resource_file(Path(tmp) / 'two', 1000)
+            item = dict(type='file', size_kib=100, priority=-2)
+            self.write_swap_config(one, [None, [], None, [], [], None])
+            self.write_swap_config(two, [[item]] * 6)
+            left, right = (metrics.resource_stats(p, 1, 5, 1.5) for p in (one, two))
+            self.assertEqual(left['host_swap']['configuration'], ())
+            self.assertEqual(left['host_swap']['configuration_samples'], 3)
+            self.assertIsNone(left['host_swap']['peak_zram_allocated_bytes'])
+            with self.assertRaisesRegex(ValueError, 'host swap configuration differs between runs'):
+                metrics.comparable_sampling([left], [right])
+            self.write_swap_config(one, [None, [], [item], [], [], None])
+            with self.assertRaisesRegex(ValueError, 'host swap configuration changes'):
+                metrics.resource_stats(one, 1, 5, 1.5)
+
+    @staticmethod
     def write_psi(path, values, *, resource='memory'):
         rows = [json.loads(line) for line in path.read_text().splitlines()]
         for row, value in zip(rows, values):

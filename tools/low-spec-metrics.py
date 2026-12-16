@@ -223,13 +223,17 @@ def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
             pids = descendants(pid, proc)
             memory = sample(pid, proc, pids=pids)
             gpu = gpu_sample(pid, proc, pids=pids)
+            try:
+                host_swap = swap_context(proc)['devices']
+            except (OSError, ValueError):
+                host_swap = None  # unavailable is not evidence of disabled swap
             if (after := process_stat(pid, proc)) is None or after[0] != identity:
                 break  # Never keep a row that spans exit or PID reuse.
             sample_cpu_ns = time.process_time_ns() - cpu_start_ns
             end = time.monotonic()
             row = dict(elapsed_s=round(begin-started, 3), sample_ms=round((end-begin)*1000, 3),
                        monotonic_ns=monotonic_ns, sample_cpu_ns=sample_cpu_ns,
-                       sampler_sleep_s=interval, memory=memory, gpu=gpu,
+                       sampler_sleep_s=interval, memory=memory, gpu=gpu, host_swap=host_swap,
                        engine_cpu=dict(pid=pid, start_ticks=identity, ticks=stat[1] + stat[2],
                                        user_ticks=stat[1], system_ticks=stat[2],
                                        ticks_per_second=ticks_per_second),
@@ -558,6 +562,31 @@ def pressure_totals(row, resource, counters):
     return None
 
 
+def host_swap_reading(devices):
+    """Return a path-free configuration and a complete per-sample zram total."""
+    if devices is None:
+        return None, None
+    if not isinstance(devices, list):
+        raise ValueError('invalid host swap configuration')
+    config, allocations = [], []
+    for entry in devices:
+        if not isinstance(entry, dict):
+            raise ValueError('invalid host swap configuration')
+        kind, size, priority, name, allocated = (entry.get(key) for key in (
+            'type', 'size_kib', 'priority', 'zram_device', 'zram_allocated_bytes'))
+        if (kind not in ('file', 'partition') or type(size) is not int or size < 0 or
+                type(priority) is not int or
+                (name is not None and (not isinstance(name, str) or
+                                       not re.fullmatch(r'zram[0-9]+', name) or kind != 'partition')) or
+                (allocated is not None and (name is None or type(allocated) is not int or allocated < 0))):
+            raise ValueError('invalid host swap configuration')
+        config.append((kind, size, priority, name or ''))
+        if name is not None:
+            allocations.append(allocated)
+    total = sum(allocations) if allocations and None not in allocations else None
+    return tuple(sorted(config)), total
+
+
 def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, drm=None, drm_engine=None):
     """Summarize complete resource samples within a matched capture window."""
     if not all(map(math.isfinite, (start, end, max_gap))) or not (0 <= start < end and max_gap > 0):
@@ -583,6 +612,9 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     unavailable_psi = set()
     swap_keys = ('pswpin_pages', 'pswpout_pages')
     swap_io_samples = 0
+    swap_config = None
+    swap_config_samples = 0
+    zram_samples = []
     drm_identity = None
     drm_bytes = []
     if drm and drm_engine and drm[:2] != drm_engine[:2]:
@@ -640,6 +672,14 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                         raise ValueError('sampler sleep interval changes inside the capture window')
                 else:
                     missing_sleep = True
+                config, zram = host_swap_reading(row.get('host_swap'))
+                if config is not None:
+                    if swap_config is not None and config != swap_config:
+                        raise ValueError('host swap configuration changes inside the capture window')
+                    swap_config = config
+                    swap_config_samples += 1
+                if zram is not None:
+                    zram_samples.append(zram)
                 memory = row['memory']
                 keys = ('processes', 'missing', 'pss_kib', 'swap_pss_kib', 'mem_available_kib')
                 if any(type(memory[k]) is not int or memory[k] < 0 for k in keys):
@@ -763,6 +803,11 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     if components_peak is not None:
         result['pss_composition'] = dict(at_total_peak_kib=composition_at_peak,
                                          component_peaks_kib=components_peak)
+    result['host_swap'] = dict(
+        configuration=swap_config,
+        configuration_samples=swap_config_samples,
+        zram_allocation_samples=len(zram_samples),
+        peak_zram_allocated_bytes=max(zram_samples, default=None))
     result['host_swap_io'] = None  # legacy/partial capture, not zero activity
     if swap_io_samples == len(pss):
         start_t, (first_in, first_out) = first_swap_io
@@ -894,6 +939,10 @@ def resource_deltas(a, b, *, cpu, drm=False):
 
 
 def comparable_sampling(left, right):
+    configs = {run['host_swap']['configuration'] for run in left + right
+               if run['host_swap']['configuration'] is not None}
+    if len(configs) > 1:
+        raise ValueError('host swap configuration differs between runs; keep swap fixed')
     sleeps = {run['sampling_cadence']['requested_sleep_s'] for run in left + right}
     sleeps.discard(None)  # Existing captures did not record the sleep interval.
     if len(sleeps) > 1:
@@ -917,6 +966,8 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
                   candidate_sampler_cpu=[r['sampler_cpu'] for r in b],
                   baseline_pss_composition=[r['pss_composition'] for r in a],
                   candidate_pss_composition=[r['pss_composition'] for r in b],
+                  baseline_host_swap=[r['host_swap'] for r in a],
+                  candidate_host_swap=[r['host_swap'] for r in b],
                   baseline_host_swap_io=[r['host_swap_io'] for r in a],
                   candidate_host_swap_io=[r['host_swap_io'] for r in b],
                   baseline_host_memory_pressure=[r['host_memory_pressure'] for r in a],
@@ -999,6 +1050,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                                 sampler=run['resources']['sampler'],
                                 sampler_cpu=run['resources']['sampler_cpu'],
                                 pss_composition=run['resources']['pss_composition'],
+                                host_swap=run['resources']['host_swap'],
                                 host_swap_io=run['resources']['host_swap_io'],
                                 host_memory_pressure=run['resources']['host_memory_pressure'],
                                 host_cpu_pressure=run['resources']['host_cpu_pressure'],
