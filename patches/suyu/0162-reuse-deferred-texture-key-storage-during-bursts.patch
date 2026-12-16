@@ -1,0 +1,45 @@
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4718,10 +4718,21 @@
+         return bytes;
+     }
+ 
++    void SizeDeferredTextureKeys(size_t pending) {
++        constexpr size_t normal = 1024;
++        const size_t capacity = deferred_keys.capacity();
++        // Keep the existing allocation during a large burst. Once the
++        // backlog is small, release excess capacity before the next draw.
++        if (capacity > normal && (pending <= normal || pending < capacity / 4)) {
++            std::vector<u64>{}.swap(deferred_keys); // already empty
++        }
++        deferred_keys.reserve(pending);
++    }
++
+     // Membership only: upload and decode order still come from jobs.
+     void SetDeferredTextureKeys(std::span<const PrefetchTextureJob> jobs,
+                                 size_t done) {
+-        deferred_keys.reserve(jobs.size() - done);
++        SizeDeferredTextureKeys(jobs.size() - done);
+         for (size_t i = done; i < jobs.size(); ++i) deferred_keys.push_back(jobs[i].first);
+         std::sort(deferred_keys.begin(), deferred_keys.end());
+     }
+@@ -4732,9 +4743,8 @@
+ 
+     void PrefetchTextures(std::span<const PrefetchTextureJob> jobs) {
+         deferred_keys.clear();
+-        // Do not keep an exceptionally large burst's storage for the whole race.
+-        if (deferred_keys.capacity() > 1024) std::vector<u64>{}.swap(deferred_keys);
+         if (jobs.size() < 2) {
++            SizeDeferredTextureKeys(0);
+             return;
+         }
+         // A course's first frame wants ~600 textures (500 MB decoded). Taking them all in one frame is a 150 ms stall, so a
+@@ -4840,6 +4850,8 @@
+             // The rest wait for a later frame's budget, and are decoded then, from the data as it is at that time.
+             SetDeferredTextureKeys(jobs, done);
+             ++textures_deferred_frames;
++        } else {
++            SizeDeferredTextureKeys(0);
+         }
+         if (decode_ms + create_ms > 25.0 || done < jobs.size()) {
+             LOG_INFO(Frontend, "texture prefetch: {}/{} textures, {:.1f} MB, decode {:.1f} ms (threads), create {:.1f} ms, {} decoded ahead",
