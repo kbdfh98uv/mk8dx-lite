@@ -257,7 +257,13 @@ Compare the same engine with the option unset versus set, leaving worker count,
 batch count and texture time budget unchanged. The present CSV records the
 effective target as `texture_batch_mib` (0 means off). Pass
 `--expect-texture-batch-mib 32` to reject missing, inconsistent or mislabeled
-captures. This checks configuration. New captures also report
+captures. This checks configuration. The comparison also rejects conflicting
+same-boot fingerprints of the executable file (including file revision metadata).
+Launch the same installed file for every repetition rather than copying the
+binary between runs. The sampler checks metadata without reading executable
+contents; it does not verify loaded libraries. Old or partial logs remain usable,
+but `linux_executable.all_samples_matched` is false if evidence is incomplete.
+New captures also report
 `texture_batch_activity` per run: `splits` counts times the memory target
 shortened a batch, and `oversized` counts individual textures processed despite
 an estimate above the target. Read the count at the first selected frame

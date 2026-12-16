@@ -912,6 +912,50 @@ class MetricsTests(unittest.TestCase):
         path.write_text(rows[0] + ',texture_batch_mib\n'
                         + ''.join(f'{row},{mib}\n' for row in rows[1:]))
 
+    def test_executable_metadata_changes_with_file_and_handles_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            pid = proc / '10'
+            pid.mkdir()
+            self.assertIsNone(metrics.linux_executable_signature(10, proc))
+            binary = proc / 'fixture'
+            binary.write_text('one')
+            (pid / 'exe').symlink_to(binary)
+            known = metrics.linux_executable_signature(10, proc)
+            self.assertEqual(metrics.linux_executable_signature(10, proc), known)
+            binary.write_text('changed size')
+            self.assertNotEqual(metrics.linux_executable_signature(10, proc), known)
+
+    def test_texture_ab_executable_identity_and_historical_logs(self):
+        def annotate(path, fingerprints):
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            for index, row in enumerate(rows):
+                row['linux_boot_fingerprint'] = 'b' * 64
+                row['linux_executable_fingerprint'] = fingerprints[index % len(fingerprints)]
+            path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = [self.matched_capture(root, i, fast=False) for i in range(3)]
+            b = [self.matched_capture(root, i, fast=True) for i in range(3, 6)]
+            for group, mib in ((a, 0), (b, 32)):
+                for present, resources in group:
+                    self.record_texture_batch(present, mib)
+                    annotate(resources, ['a' * 64])
+            def ab():
+                return metrics.compare_timeline(a, b, 10, 210, .75, texture_batch_mib=32)['linux_executable']
+            self.assertTrue(ab()['all_samples_matched'])
+            annotate(b[-1][1], [None])
+            self.assertFalse(ab()['all_samples_matched'])
+            self.assertEqual(ab()['runs_with_complete_metadata'], 5)
+            annotate(b[-1][1], ['c' * 64])
+            with self.assertRaisesRegex(ValueError, 'executable differs between runs'):
+                ab()
+            self.assertEqual(metrics.compare_timeline(a, b, 10, 210, .75)['linux_executable']['distinct_known_executables'], 2)
+            annotate(b[-1][1], ['a' * 64, 'c' * 64])
+            with self.assertRaisesRegex(ValueError, 'executable differs within the capture window'):
+                ab()
+
     def test_compare_timeline_checks_effective_texture_batch_in_all_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

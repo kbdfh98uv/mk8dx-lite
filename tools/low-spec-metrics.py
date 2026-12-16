@@ -216,6 +216,15 @@ def linux_boot_fingerprint(proc):
     return hashlib.sha256(raw_id.encode('ascii')).hexdigest()
 
 
+def linux_executable_signature(pid, proc):
+    """Stat the executable without reading its name or warming its pages."""
+    try:
+        info = (proc / str(pid) / 'exe').stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
     """Collect aligned process-tree PSS, DRM counters and host pressure."""
     initial = process_stat(pid, proc)
@@ -223,6 +232,10 @@ def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
         raise ValueError('engine PID is not readable or no longer running')
     identity = initial[0]
     boot_fingerprint = linux_boot_fingerprint(proc)
+    executable = linux_executable_signature(pid, proc) if boot_fingerprint else None
+    executable_fingerprint = None
+    if executable is not None:
+        executable_fingerprint = hashlib.sha256(repr((boot_fingerprint, executable)).encode('ascii')).hexdigest()
     ticks_per_second = os.sysconf('SC_CLK_TCK')
     started = time.monotonic()
     count = 0
@@ -242,12 +255,16 @@ def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
                 host_swap = None  # unavailable is not evidence of disabled swap
             if (after := process_stat(pid, proc)) is None or after[0] != identity:
                 break  # Never keep a row that spans exit or PID reuse.
+            current_executable = linux_executable_signature(pid, proc) if executable else None
+            if current_executable is not None and current_executable != executable:
+                raise ValueError('engine executable changed during capture; start capture after engine launch')
             sample_cpu_ns = time.process_time_ns() - cpu_start_ns
             end = time.monotonic()
             row = dict(elapsed_s=round(begin-started, 3), sample_ms=round((end-begin)*1000, 3),
                        monotonic_ns=monotonic_ns, sample_cpu_ns=sample_cpu_ns,
                        sampler_sleep_s=interval, memory=memory, gpu=gpu, host_swap=host_swap,
                        linux_boot_fingerprint=boot_fingerprint,
+                       linux_executable_fingerprint=executable_fingerprint if current_executable else None,
                        engine_cpu=dict(pid=pid, start_ticks=identity, ticks=stat[1] + stat[2],
                                        user_ticks=stat[1], system_ticks=stat[2],
                                        ticks_per_second=ticks_per_second),
@@ -630,6 +647,8 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     swap_config_samples = 0
     boot_fingerprint = None
     boot_samples = 0
+    executable_fingerprint = None
+    executable_samples = 0
     zram_samples = []
     drm_identity = None
     drm_bytes = []
@@ -696,6 +715,14 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                         raise ValueError('Linux boot differs within the capture window')
                     boot_fingerprint = boot
                     boot_samples += 1
+                executable = row.get('linux_executable_fingerprint')
+                if executable is not None:
+                    if not isinstance(executable, str) or not re.fullmatch(r'[0-9a-f]{64}', executable):
+                        raise ValueError('invalid Linux executable fingerprint')
+                    if executable_fingerprint is not None and executable != executable_fingerprint:
+                        raise ValueError('Linux executable differs within the capture window')
+                    executable_fingerprint = executable
+                    executable_samples += 1
                 config, zram = host_swap_reading(row.get('host_swap'))
                 if config is not None:
                     if swap_config is not None and config != swap_config:
@@ -851,6 +878,8 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
         raise ValueError(f'{path}: incomplete sampler sleep metadata inside the capture window')
     result['linux_boot'] = dict(fingerprint=boot_fingerprint, samples=boot_samples,
                                 complete=boot_samples == len(pss))
+    result['linux_executable'] = dict(fingerprint=executable_fingerprint, samples=executable_samples,
+                                      complete=executable_samples == len(pss))
     result['sampling_cadence'] = dict(requested_sleep_s=next(iter(sleeps), None),
                                       observed_median_gap_s=statistics.median(sample_gaps),
                                       observed_max_gap_s=max(sample_gaps))
@@ -1063,6 +1092,15 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
     left = [run['resources'] for run in a]
     right = [run['resources'] for run in b]
     linux_boot = comparable_sampling(left, right)
+    executables = [run['linux_executable'] for run in left + right]
+    known = {entry['fingerprint'] for entry in executables if entry['fingerprint'] is not None}
+    if texture_batch_mib is not None and len(known) > 1:
+        raise ValueError('Linux executable differs between runs; vary only the texture batch setting')
+    same_executable = (len(known) == 1 and linux_boot['all_samples_matched']
+                       and all(entry['complete'] for entry in executables))
+    executable_match = dict(all_samples_matched=same_executable,
+                            runs_with_complete_metadata=sum(entry['complete'] for entry in executables),
+                            total_runs=len(executables), distinct_known_executables=len(known))
     if drm and len({run['drm_memory']['device'] for run in left + right}) != 1:
         raise ValueError('DRM device differs between runs; compare the same hardware')
     if drm_engine and len({(run['drm_engine']['device'], run['drm_engine']['capacity'])
@@ -1095,7 +1133,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                                 engine_page_faults=run['resources']['engine_page_faults'])
                            for run in runs]
     return dict(max_gap_s=max_gap, max_sampler_p95_ms=max_sampler_p95_ms, pacing=pacing,
-                linux_boot=linux_boot,
+                linux_boot=linux_boot, linux_executable=executable_match,
                 resources=resource_deltas(left, right, cpu=True, drm=drm is not None), runs=metadata,
                 drm_memory_counter=drm[2] if drm else None,
                 drm_engine_counter=drm_engine[2] if drm_engine else None,
