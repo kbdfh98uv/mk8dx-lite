@@ -1,0 +1,77 @@
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1386,6 +1386,30 @@
+                                            sizeof(Shader::Backend::SPIRV::RenderAreaLayout));
+ static_assert(kPushSize == 48, "tools/mv-shaders/objmv.frag puts its push constants at offset 48");
+ 
++// Scale and render area change only when a pass opens or resumes.
++struct DrawPassPush {
++    using TextureBits = std::array<u32, Shader::Backend::SPIRV::NUM_TEXTURE_SCALING_WORDS>;
++
++    void Prepare(float scale, u32 width, u32 height) {
++        const float down_factor = 1.0f / scale;
++        std::memcpy(payload.data() + Shader::Backend::SPIRV::RESCALING_LAYOUT_DOWN_FACTOR_OFFSET,
++                    &down_factor, sizeof(down_factor));
++        const float area[4] = {static_cast<float>(width), static_cast<float>(height), 0.0f, 0.0f};
++        std::memcpy(payload.data() + sizeof(Shader::Backend::SPIRV::RescalingLayout), area, sizeof(area));
++    }
++
++    // Vulkan consumes the bytes during the call. The motion replay makes
++    // its own copy. All other bytes stay zero or retain this pass's values.
++    const std::array<u8, kPushSize>& ForDraw(const TextureBits& bits) {
++        std::memcpy(payload.data() + Shader::Backend::SPIRV::RESCALING_LAYOUT_WORDS_OFFSET,
++                    bits.data(), sizeof(bits));
++        return payload;
++    }
++
++private:
++    std::array<u8, kPushSize> payload{};
++};
++
+ // Retain the exact ordinary-draw payload only within one recording. A layout
+ // change or any other push-constant write is a conservative cache miss.
+ struct DrawPushState {
+@@ -5322,6 +5346,7 @@
+         pass_draws = 0;
+         render_width = width;
+         render_height = height;
++        draw_pass_push.Prepare(pass_scale, width, height);
+         return true;
+     }
+ 
+@@ -6146,7 +6171,7 @@
+         auto& writes = draw_writes;
+         writes.clear();
+         // One bit per texture element in pipeline order, as suyu's pipelines push them.
+-        std::array<u32, Shader::Backend::SPIRV::NUM_TEXTURE_SCALING_WORDS> texture_scaled_bits{};
++        DrawPassPush::TextureBits texture_scaled_bits{};
+         u32 texture_bit = 0;
+         // Reserved up front and never regrown below: the write records point into these, and a texture array's image infos
+         // must be contiguous (pImageInfo[k]). These run once per draw, so they keep their capacity between draws.
+@@ -6434,17 +6459,7 @@
+         } else {
+             BindDrawDescriptorSet(prog->layout, set);
+         }
+-        std::array<u8, kPushSize> push{};
+-        // Resolution scaling (suyu's rescaling pass in the shaders): which textures
+-        // are scaled images, and the scale of the pass being rendered.
+-        std::memcpy(push.data() + Shader::Backend::SPIRV::RESCALING_LAYOUT_WORDS_OFFSET,
+-                    texture_scaled_bits.data(), sizeof(texture_scaled_bits));
+-        const float down_factor = 1.0f / pass_scale;
+-        std::memcpy(push.data() + Shader::Backend::SPIRV::RESCALING_LAYOUT_DOWN_FACTOR_OFFSET,
+-                    &down_factor, sizeof(down_factor));
+-        const float area[4] = {static_cast<float>(render_width), static_cast<float>(render_height),
+-                               0.0f, 0.0f};
+-        std::memcpy(push.data() + sizeof(Shader::Backend::SPIRV::RescalingLayout), area, sizeof(area));
++        const auto& push = draw_pass_push.ForDraw(texture_scaled_bits);
+         PushDrawConstants(prog->layout, push);
+         // The game sets NVN window origin mode 1 (upper-left) and the Switch presents its
+         // window buffer with no transform (checked on the emulated path: transform 0).
+@@ -12032,6 +12047,7 @@
+     }
+ 
+     DrawPushState draw_push_state;
++    DrawPassPush draw_pass_push;
+ 
+     void BeginDrawRecording(const VkCommandBufferBeginInfo& info) {
+         draw_push_state.Invalidate();
