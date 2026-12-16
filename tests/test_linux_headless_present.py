@@ -6,7 +6,10 @@ Usage: test_linux_headless_present.py BUILD_DIR
 Requires compile_commands.json and a Vulkan driver with VK_EXT_headless_surface.
 With Mesa software Vulkan set VK_DRIVER_FILES to the Lavapipe ICD manifest.
 The fixture relinks in a temp directory; it does not modify the engine binary.
-No title assets, SDL window, Wayland, or X11 are used.
+No title assets are used. The default does not open a window.
+Set DOT_TEST_WAYLAND=1 from an active Wayland session to use the production
+SDL/Vulkan window and verify eight presented images without X11 fallback.
+That mode does not run the headless dispatch-table instrumentation options.
 Set DOT_TEST_FSR_FLIGHT=1 to use FSR1 and require eight allocations and six
 resets across two fenced flight pools. The default path requires zero of both.
 Set DOT_TEST_INDEX_BINDING=1 to exercise the production index-binding wrapper
@@ -111,6 +114,11 @@ def add_allocated_set_probe(source):
 
 def main(build):
     build = build.resolve()
+    wayland = os.environ.get("DOT_TEST_WAYLAND") == "1"
+    if wayland and any(os.environ.get(f"DOT_TEST_{probe}") for probe in (
+            "FSR_FLIGHT", "INDEX_BINDING", "PUSH_CONSTANTS", "PASS_PUSH", "VERTEX_BINDING",
+            "DRAW_SCISSOR", "ALLOCATED_SET")):
+        raise ValueError("the Wayland window test cannot be combined with headless probes")
     commands = json.loads((build / "compile_commands.json").read_text())
     recipe = next(c for c in commands if c["file"].endswith("/suyu_cmd/suyu.cpp")
                   and "mk8d-engine.dir" in c["command"])
@@ -123,6 +131,9 @@ def main(build):
     with tempfile.TemporaryDirectory(prefix="mk8dx-headless-") as tmp:
         tmp = Path(tmp)
         probe = tmp / "suyu-probe.cpp"
+        include = "#include <SDL3/SDL_video.h>\n"
+        assert source.count(include) == 1, "unexpected SDL includes"
+        source = source.replace(include, include + "#include <SDL3/SDL_init.h>\n", 1)
         probe.write_text(source.replace(marker, marker + (HERE / "native_headless_present.inc").read_text(), 1))
         cmd = shlex.split(recipe["command"])
         index = cmd.index("-o") + 1
@@ -298,6 +309,16 @@ def main(build):
         if os.environ.get("DOT_TEST_FSR_FLIGHT"):
             env.update(KARTRECOMP_UPSCALER="fsr1", KARTRECOMP_LOW_SPEC="1",
                        KARTRECOMP_NATIVE_FSR_FLIGHT_SETS="1")
+        if wayland:
+            # Inherit only the intended Wayland endpoint; DISPLAY was removed
+            # above and the fixture additionally checks SDL's actual driver.
+            env.pop("SDL_VIDEODRIVER", None)
+            env["SDL_VIDEO_DRIVER"] = "wayland"
+            for key in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"):
+                if key in os.environ:
+                    env[key] = os.environ[key]
+                else:
+                    env.pop(key, None)
         subprocess.run([str(exe), "--module-dir", str(modules)], cwd=tmp, env=env, check=True, timeout=40)
         with present.open() as f:
             rows = list(csv.DictReader(f))
@@ -312,7 +333,8 @@ def main(build):
             center = ((height // 2) * width + width // 2) * 3
             red, green, blue = pixels[center:center+3]
             assert green >= 150 and green > max(red, blue) + 70, (frame.name, red, green, blue)
-        print("PASS: eight verified swapchain images and seven consecutive headless present intervals")
+        kind = "native Wayland" if wayland else "headless"
+        print(f"PASS: eight verified swapchain images and seven consecutive {kind} present intervals")
 
 
 if __name__ == "__main__":

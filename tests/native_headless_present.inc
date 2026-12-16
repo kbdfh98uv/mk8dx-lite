@@ -158,7 +158,26 @@
             }
             void Size(uint32_t& w, uint32_t& h) override { w = 640; h = 360; }
         };
-        auto backend = KartRecomp::CreateVulkanShadowBackend(false, std::make_unique<FixtureSurface>());
+        const char* mode = std::getenv("DOT_TEST_WAYLAND");
+        const bool wayland = mode && std::string_view{mode} == "1";
+        struct VideoSession {
+            bool active = false;
+            ~VideoSession() { if (active) SDL_QuitSubSystem(SDL_INIT_VIDEO); }
+        } video;
+        if (wayland) {
+            video.active = SDL_InitSubSystem(SDL_INIT_VIDEO);
+            const char* driver = video.active ? SDL_GetCurrentVideoDriver() : nullptr;
+            if (!driver || std::string_view{driver} != "wayland") {
+                std::fprintf(stderr, "DOT_WAYLAND_FIXTURE unavailable: expected native Wayland; SDL driver=%s; %s\n",
+                             driver ? driver : "(none)", SDL_GetError());
+                return 84;
+            }
+            std::fprintf(stderr, "DOT_WAYLAND_FIXTURE driver=wayland\n");
+        }
+        std::unique_ptr<KartRecomp::NativeSurface> surface;
+        if (wayland) surface = KartRecomp::MakeSdlSurface();
+        else surface = std::make_unique<FixtureSurface>();
+        auto backend = KartRecomp::CreateVulkanShadowBackend(false, std::move(surface));
         if (!backend) return 71;
         using namespace Core::NvnHost;
         TextureDesc color{};
@@ -178,11 +197,14 @@
         (*list)[1].rgba[3] = 1.0f;
         const SubmitData submit{{&(*list)[0], &(*list)[1]}, {list}};
         for (int i = 0; i < 8; ++i) {
+            if (wayland) SDL_PumpEvents();
             backend->Submit(submit);
             backend->Present(color, 0);
             std::this_thread::sleep_for(std::chrono::milliseconds(160));
         }
+        if (wayland) SDL_PumpEvents();
         backend.reset();
+        if (wayland) return 0; // headless Vulkan dispatch hooks were not installed
         const auto& p=FixtureSurface::Probe();
         std::fprintf(stderr,"DOT_POOL_PROBE created=%u allocated=%u resets=%u\n",p.created,p.allocated,p.resets);
         if (std::getenv("DOT_TEST_INDEX_BINDING")) {
