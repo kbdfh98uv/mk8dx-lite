@@ -1,0 +1,33 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4615,12 +4615,24 @@
+                 ApplyUiScale(c);
+                 ApplyRenderTargets(st, c, false);
+                 break;
+-            case Op::BindProgram:
+-                if (c.stage == 0x20 && c.Shaders().size() == 1) continue;
+-                st.program.assign(c.Shaders().begin(), c.Shaders().end());
++            case Op::BindProgram: {
++                const auto bound = c.Shaders();
++                if (c.stage == 0x20 && bound.size() == 1) continue;
++                if (checked_topology &&
++                    std::equal(bound.begin(), bound.end(), st.program.begin(), st.program.end())) {
++                    continue;
++                }
++                st.program.assign(bound.begin(), bound.end());
++                break;
++            }
++            case Op::BindVertexAttribs:
++                if (checked_topology && st.attribs == c.words) continue;
++                st.attribs = c.words;
++                break;
++            case Op::BindVertexStreams:
++                if (checked_topology && st.streams == c.words) continue;
++                st.streams = c.words;
+                 break;
+-            case Op::BindVertexAttribs: st.attribs = c.words; break;
+-            case Op::BindVertexStreams: st.streams = c.words; break;
+             // A repeated register write cannot invalidate a checked key.
+             // Keep the ordinary reset for changed values and other state.
+             case Op::BindDepthStencil:
