@@ -28,6 +28,9 @@ but does not issue a draw using these rectangles.
 DOT_TEST_ALLOCATED_SET=0/1 exercises the actual allocated-set lookup and Vulkan
 UBO update per frame with the last-key memo off/on, without a shader draw.
 The deferral guard must also skip 16 synthetic UBO requests per frame.
+Set DOT_TEST_PREFETCH_KEYS=1 to verify bounded texture-key scratch reuse in
+an instrumented renderer during software Vulkan presentation. Inputs are
+synthetic and do not exercise any game textures or race.
 """
 import csv
 import json
@@ -117,7 +120,7 @@ def main(build):
     wayland = os.environ.get("DOT_TEST_WAYLAND") == "1"
     if wayland and any(os.environ.get(f"DOT_TEST_{probe}") for probe in (
             "FSR_FLIGHT", "INDEX_BINDING", "PUSH_CONSTANTS", "PASS_PUSH", "VERTEX_BINDING",
-            "DRAW_SCISSOR", "ALLOCATED_SET")):
+            "DRAW_SCISSOR", "ALLOCATED_SET", "PREFETCH_KEYS")):
         raise ValueError("the Wayland window test cannot be combined with headless probes")
     commands = json.loads((build / "compile_commands.json").read_text())
     recipe = next(c for c in commands if c["file"].endswith("/suyu_cmd/suyu.cpp")
@@ -151,7 +154,9 @@ def main(build):
         allocated_probe = os.environ.get("DOT_TEST_ALLOCATED_SET")
         if allocated_probe not in (None, "0", "1"):
             raise ValueError("DOT_TEST_ALLOCATED_SET must be 0 or 1")
-        if index_probe or push_probe or vertex_probe or scissor_probe or allocated_probe is not None:
+        prefetch_probe = os.environ.get("DOT_TEST_PREFETCH_KEYS") == "1"
+        if (index_probe or push_probe or vertex_probe or scissor_probe or
+                allocated_probe is not None or prefetch_probe):
             renderer = next(c for c in commands if c["file"].endswith("/native_gpu/vk_shadow_backend.cpp")
                             and "mk8d-engine.dir" in c["command"])
             original = Path(renderer["file"])
@@ -161,6 +166,44 @@ def main(build):
             commands_probe = ""
             if allocated_probe is not None:
                 render_source, commands_probe = add_allocated_set_probe(render_source)
+            if prefetch_probe:
+                assert "class PrefetchTextureKeySet" in render_source, "0164 renderer patch is required"
+                render_source = "#include <cstdio>\n" + render_source
+                commands_probe += """
+        {
+            static bool checked = false;
+            if (!checked) {
+                std::optional<PrefetchDenseKeys> scratch;
+                auto populate = [&](size_t count) {
+                    PrefetchTextureKeySet keys{scratch};
+                    for (size_t pass = 0; pass < 3; ++pass) {
+                        for (size_t i = 0; i < count; ++i) {
+                            const u64 key = (static_cast<u64>(i) << 32) | 17;
+                            if (keys.Insert(key) != (pass == 0)) std::abort();
+                        }
+                    }
+                };
+                populate(600);
+                if (!scratch || !scratch->empty()) std::abort();
+                const auto buckets = scratch->bucket_count();
+                if (buckets == 0 || buckets > 2048) std::abort();
+                for (int i = 0; i < 3; ++i) {
+                    populate(600);
+                    if (!scratch || !scratch->empty() ||
+                        scratch->bucket_count() != buckets) std::abort();
+                }
+                populate(4);
+                if (scratch) std::abort();
+                populate(5000);
+                if (scratch) std::abort();
+                populate(600);
+                if (!scratch || !scratch->empty() ||
+                    scratch->bucket_count() != buckets) std::abort();
+                std::fputs("PASS prefetch key scratch\\n", stderr);
+                checked = true;
+            }
+        }
+"""
             if index_probe:
                 assert "void BindDrawIndexBuffer(" in render_source
                 commands_probe += ("        BindDrawIndexBuffer(ring, 0, VK_INDEX_TYPE_UINT16);\n" * 2
@@ -319,7 +362,14 @@ def main(build):
                     env[key] = os.environ[key]
                 else:
                     env.pop(key, None)
-        subprocess.run([str(exe), "--module-dir", str(modules)], cwd=tmp, env=env, check=True, timeout=40)
+        result = subprocess.run([str(exe), "--module-dir", str(modules)], cwd=tmp, env=env,
+                                stderr=subprocess.PIPE if prefetch_probe else None,
+                                text=True, timeout=40)
+        if prefetch_probe:
+            print(result.stderr, file=sys.stderr, end="")
+        result.check_returncode()
+        if prefetch_probe:
+            assert "PASS prefetch key scratch" in result.stderr.splitlines(), "renderer probe did not run"
         with present.open() as f:
             rows = list(csv.DictReader(f))
         assert [int(r["frame"]) for r in rows] == list(range(1, 8)), "missing or failed present intervals"
