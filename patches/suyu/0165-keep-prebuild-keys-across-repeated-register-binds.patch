@@ -1,0 +1,36 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4621,10 +4621,28 @@
+                 break;
+             case Op::BindVertexAttribs: st.attribs = c.words; break;
+             case Op::BindVertexStreams: st.streams = c.words; break;
+-            case Op::BindDepthStencil: st.depth_stencil = c.raw; break;
+-            case Op::BindColor: st.color = c.raw; break;
+-            case Op::BindChannelMask: st.channel_mask = static_cast<u32>(c.raw); break;
+-            case Op::BindBlend: st.blend[c.raw & 7] = c.raw; break;
++            // A repeated register write cannot invalidate a checked key.
++            // Keep the ordinary reset for changed values and other state.
++            case Op::BindDepthStencil:
++                if (st.depth_stencil == c.raw) continue;
++                st.depth_stencil = c.raw;
++                break;
++            case Op::BindColor:
++                if (st.color == c.raw) continue;
++                st.color = c.raw;
++                break;
++            case Op::BindChannelMask: {
++                const u32 mask = static_cast<u32>(c.raw);
++                if (st.channel_mask == mask) continue;
++                st.channel_mask = mask;
++                break;
++            }
++            case Op::BindBlend: {
++                auto& blend = st.blend[c.raw & 7];
++                if (blend == c.raw) continue;
++                blend = c.raw;
++                break;
++            }
+             case Op::BindPolygon:
+                 st.polygon = static_cast<u32>(c.raw);
+                 st.polygon_offset = c.index;
