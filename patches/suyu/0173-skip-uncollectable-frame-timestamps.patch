@@ -1,0 +1,94 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2519,7 +2519,10 @@
+             VkQueryPoolCreateInfo gqci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+             gqci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+             gqci.queryCount = 4 * kFlights;
+-            vk.vkCreateQueryPool(device, &gqci, nullptr, &gpu_queries);
++            VkQueryPool queries = VK_NULL_HANDLE;
++            if (vk.vkCreateQueryPool(device, &gqci, nullptr, &queries) == VK_SUCCESS) {
++                gpu_queries = queries;
++            }
+         }
+         vk.vkAllocateCommandBuffers(device, &cbai, &cmd2);
+         vk.vkCreateFence(device, &fci, nullptr, &fence2);
+@@ -8883,7 +8886,9 @@
+         if (!up) return;
+         up_alias = up;
+         frame_upscaled = true;
+-        vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, gpu_queries, flight * 4 + 1);
++        if (gpu_queries) {
++            vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, gpu_queries, flight * 4 + 1);
++        }
+         MemoryBarrier();
+         // 150% / 200%: no temporal upscaler (no jitter, no vectors). Usually the scene was averaged down already (RunSupersamplePoint).
+         const bool supersampled = ss_alias != nullptr || low->width > up->width || low->height > up->height;
+@@ -8902,8 +8907,10 @@
+         if (!fsr_barrier_done) MemoryBarrier();
+         if (!fsr1_selected) SharpenUp(up, overlay->SharpenStrength()); // FSR 1 has its own RCAS
+         CaptureHdrClean(up);
+-        vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, gpu_queries, flight * 4 + 2);
+-        gpu_ts_upscale = true;
++        if (gpu_queries) {
++            vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, gpu_queries, flight * 4 + 2);
++            gpu_ts_upscale = true;
++        }
+         if (++hook_runs % 600 == 1) {
+             LOG_INFO(Frontend, "upscale point: 3D {}x{} -> {}x{} with {} (HUD and final pass at {:.2f}x; translucent-effect capture {})",
+                      low->width, low->height, up->width, up->height,
+@@ -9511,7 +9518,6 @@
+     void CollectGpuTiming() {
+         if (!flights[flight].ts_pending || !gpu_queries) return;
+         flights[flight].ts_pending = false;
+-        if (!flights[flight].ts_up_done) return;
+         u64 t[4]{};
+         if (vk.vkGetQueryPoolResults(device, gpu_queries, flight * 4, 4, sizeof(t), t, sizeof(u64), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return;
+         const double ms = timestamp_period * 1e-6;
+@@ -11183,9 +11189,13 @@
+         MemoryBarrier(); // after the previous frame, which may still be running
+         CollectGpuTiming(); // this slot's last frame (done): before its queries are reset
+         CollectMvTiming();
+-        vk.vkCmdResetQueryPool(cmd, gpu_queries, flight * 4, 4);
+-        vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, gpu_queries, flight * 4);
++        BeginFrameScale(frame);
+         gpu_ts_upscale = false;
++        // Only frames with an upscale point can produce a complete four-timestamp sample.
++        if (gpu_queries && hud_cmd) {
++            vk.vkCmdResetQueryPool(cmd, gpu_queries, flight * 4, 4);
++            vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, gpu_queries, flight * 4);
++        }
+         if (!dummies_cleared) {
+             VkClearColorValue white{{1.0f, 1.0f, 1.0f, 1.0f}};
+             for (const auto& [img, layers] : dummy_layers) {
+@@ -11201,7 +11211,6 @@
+             dummies_cleared = true;
+         }
+ 
+-        BeginFrameScale(frame);
+         {
+             Profile::Scope ps{prof, Profile::Prebuild};
+             MergeSpeculative();
+@@ -11642,9 +11651,10 @@
+             }
+             MemoryBarrier();
+         }
+-        vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, gpu_queries, flight * 4 + 3);
+-        flights[flight].ts_pending = true;
+-        flights[flight].ts_up_done = gpu_ts_upscale;
++        if (gpu_ts_upscale) {
++            vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, gpu_queries, flight * 4 + 3);
++        }
++        flights[flight].ts_pending = gpu_ts_upscale;
+         vk.vkEndCommandBuffer(cmd);
+         if (Profile::enabled) {
+             const auto elapsed = std::chrono::steady_clock::now() - record_start;
+@@ -12430,7 +12440,7 @@
+         VkSemaphore acquired = VK_NULL_HANDLE;
+         VkDescriptorPool descriptors = VK_NULL_HANDLE;
+         bool descriptors_used = false;
+-        bool ts_pending = false, ts_up_done = false, mv_pending = false;
++        bool ts_pending = false, mv_pending = false;
+     };
+     std::array<Flight, kFlights> flights{};
+     u32 flight = 0, next_flight = 0;
