@@ -11,6 +11,7 @@ from statistics import median
 import sys
 
 NS = 1_000_000_000
+PRESENT_CLOCK_SKEW_MS = 5
 KEYS = ("elapsed_ns", "working_set_bytes", "private_commit_bytes",
         "cpu_kernel_ns", "cpu_user_ns", "page_faults_total", "read_wall_ns", "read_cpu_ns")
 METRICS = ("median_working_set_bytes", "sampled_peak_working_set_bytes",
@@ -103,16 +104,17 @@ def present_window(path, first_frame, span, *, texture_budget=None):
             else:
                 if frame != prior[0] + 1 or stamp <= prior[1] or current_pid != pid:
                     raise ValueError(f"{path.name}: present gap, restart or PID mismatch")
-                if stamp > start + span:
-                    overlap_ns = start + span - prior[1]
-                    if overlap_ns > max(NS // 10, min(NS // 4, span // 4)):
-                        # A long stall is still observed if the next consecutive
-                        # row independently reports the elapsed interval. The
-                        # recorded interval and QPC stamp are taken separately;
-                        # allow 5 ms of skew without trusting a timestamp jump.
-                        qpc_interval_ms = (stamp - prior[1]) / 1e6
-                        if abs(qpc_interval_ms - dt) > 5:
-                            raise ValueError(f"{path.name}: insufficient present coverage near end")
+                end = start + span
+                if prior[1] < end:
+                    # The interval and QPC stamp are read separately in the engine.
+                    # Allow small skew, but don't let contradictory data turn into
+                    # a false stall, hide a real one, or skew the percentiles.
+                    qpc_interval_ms = (stamp - prior[1]) / 1e6
+                    if abs(qpc_interval_ms - dt) > PRESENT_CLOCK_SKEW_MS:
+                        raise ValueError(f"{path.name}: present interval disagrees with Windows QPC "
+                                         f"at frame {frame}")
+                if stamp > end:
+                    overlap_ns = end - prior[1]
                     if len(times) < 3:
                         raise ValueError(f"{path.name}: fewer than three complete present intervals")
                     ordered = sorted(times)

@@ -151,6 +151,38 @@ class ResourcePairTests(unittest.TestCase):
             "inside_window_ms": (start + ab.NS - last) / 1e6,
         })
 
+    def test_present_rejects_inconsistent_complete_and_overlapping_intervals(self):
+        a, _ = self.qpc_inputs()
+        rows = a.read_text().splitlines()
+        end = int(rows[1].split(",")[2]) + ab.NS
+        trailing = next(i for i, line in enumerate(rows[2:], 2)
+                        if int(line.split(",")[2]) > end)
+        for row, interval in ((2, 90), (2, 2), (trailing, 300)):
+            with self.subTest(row=row, interval=interval):
+                fields = rows[row].split(",")
+                fields[1] = str(interval)
+                changed = rows.copy()
+                changed[row] = ",".join(fields)
+                a.write_text("\n".join(changed) + "\n")
+                with self.assertRaisesRegex(ValueError, "interval disagrees with Windows QPC"):
+                    ab.present_window(a, 40, ab.NS)
+
+    def test_present_keeps_real_complete_stall_with_small_clock_skew(self):
+        a, _ = self.qpc_inputs()
+        rows = a.read_text().splitlines()
+        frame, _, stamp, pid = map(int, rows[1].split(","))
+        start = stamp
+        result = rows[:2]
+        for j in range(1, 40):
+            reported, qpc = (247, 250) if j == 4 else (25, 25)
+            stamp += qpc * 1_000_000
+            result.append(f"{frame+j},{reported},{stamp},{pid}")
+        a.write_text("\n".join(result) + "\n")
+        _, qpc_start, measured = ab.present_window(a, 40, ab.NS)
+        self.assertEqual(qpc_start, start)
+        self.assertEqual(measured["p99_ms"], 247)
+        self.assertEqual(measured["over_50_ms"]["intervals"], 1)
+
     def test_interval_starting_at_exact_cutoff_does_not_overlap(self):
         a, _ = self.qpc_inputs()
         _, _, frames = ab.present_window(a, 40, 4 * 16_000_000)
@@ -183,7 +215,7 @@ class ResourcePairTests(unittest.TestCase):
         late = lines[14].split(",")
         late[2] = str(int(late[2]) + 2 * ab.NS)
         a.write_text("".join(lines[:14]) + ",".join(late))
-        with self.assertRaisesRegex(ValueError, "coverage near end"):
+        with self.assertRaisesRegex(ValueError, "interval disagrees with Windows QPC"):
             ab.present_window(a, 40, ab.NS)
         a.write_text("".join(lines[:14]))
         with self.assertRaisesRegex(ValueError, "end coverage"):

@@ -87,7 +87,10 @@ py tools/compare-windows-resources.py baseline.jsonl candidate.jsonl --baseline-
 The `present` section adds median, p95 and p99 queue-present intervals for each
 run. The first frame's interval is excluded because it started before the
 selection. A missing end, skipped frame inside the selection, inconsistent
-clock, different PID, or weak resource coverage prevents the comparison.
+clock, different PID, or weak resource coverage prevents the comparison. Each interval
+that overlaps the selection must agree with the elapsed QPC time within 5 ms.
+This includes a stall crossing the right edge; it remains separate from the
+percentiles for complete intervals. Re-record a trace if the clocks disagree.
 The timestamps align CPU and RAM with the chosen frames; they don't establish
 what caused a stall. Launch the engine separately for each run. The frame-anchored comparator
 rejects a changing creation time within either resource file and rejects
