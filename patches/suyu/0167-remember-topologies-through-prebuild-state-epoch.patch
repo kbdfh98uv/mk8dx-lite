@@ -1,0 +1,84 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4578,6 +4578,22 @@
+         }
+     };
+ 
++    // Native primitive modes fit in the low bits. Ignore out-of-range raw
++    // values for memoization, so future modes may still reach MapTopology.
++    class PrebuildTopologyMemo {
++        u32 seen = 0;
++    public:
++        bool First(u32 raw) {
++            if (raw >= 32) return true;
++            const u32 bit = u32{1} << raw;
++            if (seen & bit) return false;
++            seen |= bit;
++            return true;
++        }
++        bool Any() const { return seen != 0; }
++        void Clear() { seen = 0; }
++    };
++
+     bool PrebuildPipelines(const Frame& frame) {
+         static const bool no_parallel = std::getenv("KARTRECOMP_NATIVE_NOPARALLEL") != nullptr;
+         struct Job {
+@@ -4605,7 +4621,7 @@
+         std::vector<u64> program_key;
+         std::string key;
+         PipelineWalkState st = persistent_state;
+-        std::optional<u32> checked_topology;
++        PrebuildTopologyMemo checked_topologies;
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+             switch (c.op) {
+@@ -4618,7 +4634,7 @@
+             case Op::BindProgram: {
+                 const auto bound = c.Shaders();
+                 if (c.stage == 0x20 && bound.size() == 1) continue;
+-                if (checked_topology &&
++                if (checked_topologies.Any() &&
+                     std::equal(bound.begin(), bound.end(), st.program.begin(), st.program.end())) {
+                     continue;
+                 }
+@@ -4626,11 +4642,11 @@
+                 break;
+             }
+             case Op::BindVertexAttribs:
+-                if (checked_topology && st.attribs == c.words) continue;
++                if (checked_topologies.Any() && st.attribs == c.words) continue;
+                 st.attribs = c.words;
+                 break;
+             case Op::BindVertexStreams:
+-                if (checked_topology && st.streams == c.words) continue;
++                if (checked_topologies.Any() && st.streams == c.words) continue;
+                 st.streams = c.words;
+                 break;
+             // A repeated register write cannot invalidate a checked key.
+@@ -4676,13 +4692,12 @@
+                 // No live pipeline/program state changes during this walk.
+                 // Repeated draws under the same state cannot queue a new key.
+                 const u32 raw_topology = static_cast<u32>(c.args[0]);
+-                if (checked_topology && *checked_topology == raw_topology) continue;
+-                checked_topology = raw_topology;
++                if (!checked_topologies.First(raw_topology)) continue;
++                const auto topology = MapTopology(raw_topology);
++                if (!topology) continue;
+                 const auto& datas = ProgramLookupKey(program_key, st.program, st.uint_output_mask);
+                 const auto it = programs.find(datas);
+                 if (it == programs.end() || !it->second.ok || it->second.unsupported_resources) continue;
+-                const auto topology = MapTopology(raw_topology);
+-                if (!topology) continue;
+                 const auto& layout = CachedVertexLayout(it->second.stages.front(), st);
+                 PipelineKeyInto(key, it->second, st, *topology, layout.attrs, layout.binds);
+                 if (pipelines.contains(key)) continue;
+@@ -4704,7 +4719,7 @@
+             }
+             default: continue; // bindings not used by the pipeline key
+             }
+-            checked_topology.reset(); // any handled graphics state command
++            checked_topologies.Clear(); // any handled graphics state command
+         }
+         if (jobs.size() < 2) {
+             return serial_miss || !jobs.empty();
