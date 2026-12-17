@@ -1,0 +1,43 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4706,22 +4706,35 @@
+                 blend = c.raw;
+                 break;
+             }
+-            case Op::BindPolygon:
+-                st.polygon = static_cast<u32>(c.raw);
++            case Op::BindPolygon: {
++                const u32 polygon = static_cast<u32>(c.raw);
++                if (st.polygon == polygon && st.polygon_offset == c.index) continue;
++                st.polygon = polygon;
+                 st.polygon_offset = c.index;
+                 break;
++            }
+             case Op::PolygonOffset:
+                 st.bias_factor = c.rgba[0];
+                 st.bias_units = c.rgba[1];
+                 st.bias_clamp = c.rgba[2];
+                 break;
+-            case Op::DepthClamp: st.depth_clamp = c.index != 0; break;
++            case Op::DepthClamp: {
++                const bool enabled = c.index != 0;
++                if (st.depth_clamp == enabled) continue;
++                st.depth_clamp = enabled;
++                break;
++            }
+             case Op::BlendColor: std::copy(std::begin(c.rgba), std::end(c.rgba), st.blend_color); break;
+             case Op::DepthRange:
+                 st.depth_near = c.rgba[0];
+                 st.depth_far = c.rgba[1];
+                 break;
+-            case Op::RasterizerDiscard: st.discard = c.index != 0; break;
++            case Op::RasterizerDiscard: {
++                const bool enabled = c.index != 0;
++                if (st.discard == enabled) continue;
++                st.discard = enabled;
++                break;
++            }
+             case Op::Draw: {
+                 if (st.discard || st.program.empty() || c.draw == DrawKind::Other) continue;
+                 // No live pipeline/program state changes during this walk.
