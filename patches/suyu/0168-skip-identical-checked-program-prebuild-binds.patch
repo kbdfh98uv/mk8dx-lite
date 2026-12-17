@@ -1,0 +1,26 @@
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4469,12 +4469,18 @@
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+             switch (c.op) {
+-            case Op::BindProgram:
+-                if (!(c.stage == 0x20 && c.Shaders().size() == 1)) {
+-                    bound = c.Shaders();
+-                    program_checked = false;
+-                }
++            case Op::BindProgram: {
++                const auto next = c.Shaders();
++                if (c.stage == 0x20 && next.size() == 1) break;
++                // A checked key is either settled in programs or already in
++                // the local queue. Later textures cannot replace its first
++                // snapshot, and no worker publishes until this walk is over.
++                if (program_checked && ((bound.data() == next.data() && bound.size() == next.size()) ||
++                    std::equal(bound.begin(), bound.end(), next.begin(), next.end()))) break;
++                bound = next;
++                program_checked = false;
+                 break;
++            }
+             case Op::BindTexture:
+                 if (c.stage < 6 && c.index < 32) textures[c.stage][c.index] = c.handle;
+                 if (c.handle && !no_prefetch && seen_ids.Insert(static_cast<u32>(c.handle & 0xFFFFF))) {
