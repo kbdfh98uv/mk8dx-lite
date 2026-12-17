@@ -142,6 +142,7 @@ def present_window(path, first_frame, span, *, texture_budget=None):
 
 def resource_origin(path, pid):
     origin = None
+    created = None
     for r in capture_rows(path):
         stamp = r.get("monotonic_ns")
         if (r.get("clock") != "windows-qpc" or type(r.get("pid")) is not int
@@ -150,10 +151,17 @@ def resource_origin(path, pid):
         start = stamp - r["elapsed_ns"]
         if start <= 0 or (origin is not None and origin != start):
             raise ValueError(f"{path.name}: resource QPC and elapsed clocks disagree")
-        origin = start
+        birth = r.get("process_created_filetime_ns")
+        if "process_created_filetime_ns" in r and (
+            type(birth) is not int or not 0 < birth < 100 * 2**64 or birth % 100
+        ):
+            raise ValueError(f"{path.name}: invalid process creation time")
+        if origin is not None and created != birth:
+            raise ValueError(f"{path.name}: process creation time changes or is missing mid-capture")
+        origin, created = start, birth
     if origin is None:
         raise ValueError(f"{path.name}: empty resource capture")
-    return origin
+    return origin, created
 
 
 def compare_present(baseline, candidate, present_a, present_b, first_a, first_b, span, gap,
@@ -162,13 +170,19 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
         raise ValueError("baseline and candidate must be independent present files")
     pid_a, stamp_a, frames_a = present_window(present_a, first_a, span, texture_budget=0 if texture_batch_ab else None)
     pid_b, stamp_b, frames_b = present_window(present_b, first_b, span, texture_budget=32 if texture_batch_ab else None)
-    start_a = stamp_a - resource_origin(baseline, pid_a)
-    start_b = stamp_b - resource_origin(candidate, pid_b)
+    origin_a, created_a = resource_origin(baseline, pid_a)
+    origin_b, created_b = resource_origin(candidate, pid_b)
+    have_lifetimes = created_a is not None and created_b is not None
+    if have_lifetimes and (pid_a, created_a) == (pid_b, created_b):
+        raise ValueError("baseline and candidate reuse the same process lifetime; relaunch the engine")
+    start_a = stamp_a - origin_a
+    start_b = stamp_b - origin_b
     if min(start_a, start_b) < 0:
         raise ValueError("start the resource sampler before the selected first frame")
     result = compare(baseline, candidate, start_a, start_b, span, gap)
     result["present"] = {
         "baseline": frames_a, "candidate": frames_b,
+        "process_lifetimes_checked": have_lifetimes,
         "delta_candidate_minus_baseline_ms": {
             key: round(frames_b[key] - frames_a[key], 6)
             for key in ("median_ms", "p95_ms", "p99_ms")

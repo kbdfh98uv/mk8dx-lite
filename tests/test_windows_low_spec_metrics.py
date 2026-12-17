@@ -91,6 +91,8 @@ class ApiTests(unittest.TestCase):
     def test_handle_layout_and_unit_conversion(self):
         def get_times(handle, created, exited, kernel, user):
             self.assertEqual(handle, 17)
+            created._obj.high = 12345
+            created._obj.low = 678
             kernel._obj.high = 2
             kernel._obj.low = 42
             user._obj.low = 35
@@ -114,6 +116,8 @@ class ApiTests(unittest.TestCase):
         self.api.CloseHandle.assert_called_once_with(17)
         self.assertEqual(row["private_commit_bytes"], 1 << 35)
         self.assertEqual(row["working_set_bytes"], 71)
+        self.assertEqual(row["process_created_filetime_ns"], ((12345 << 32) + 678) * 100)
+        self.api.GetProcessTimes.assert_called_once()
         self.assertEqual(row["cpu_kernel_ns"], ((2 << 32) + 42) * 100)
         self.assertEqual(row["cpu_user_ns"], 3500)
         self.assertEqual(row["page_faults_total"], 33)
@@ -125,6 +129,12 @@ class ApiTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "read denied"), metrics.Process(8, self.api) as process:
                 process.read()
         self.api.CloseHandle.assert_called_once_with(17)
+
+    def test_missing_creation_time_stops_new_capture(self):
+        self.api.GetProcessTimes.return_value = True
+        self.api.K32GetProcessMemoryInfo.return_value = True
+        with self.assertRaisesRegex(OSError, "creation time is unavailable"), metrics.Process(8, self.api) as process:
+            process.read()
 
     def test_process_exit_with_handle_and_query_race(self):
         self.api.WaitForSingleObject.side_effect = [metrics.WAIT_TIMEOUT, metrics.WAIT_OBJECT_0]
@@ -198,6 +208,7 @@ class WindowsTests(unittest.TestCase):
             self.assertEqual(row["clock"], "windows-qpc")
             self.assertLessEqual(before, row["monotonic_ns"])
             self.assertLessEqual(row["monotonic_ns"], clock())
+            self.assertGreater(row["process_created_filetime_ns"], 0)
             self.assertGreater(row["working_set_bytes"], 0)
             self.assertGreater(row["private_commit_bytes"], 0)
             self.assertGreaterEqual(row["peak_working_set_bytes"], row["working_set_bytes"])

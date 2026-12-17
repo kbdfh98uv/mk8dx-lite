@@ -69,9 +69,49 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(r["candidate"]["start_s"], 0.75)
         self.assertEqual(r["baseline"]["samples"], 3)
         p = r["present"]
+        self.assertFalse(p["process_lifetimes_checked"])
         self.assertEqual(p["baseline"]["p99_ms"], 55)
         self.assertEqual(p["candidate"]["median_ms"], 22)
         self.assertEqual(p["delta_candidate_minus_baseline_ms"]["p95_ms"], 6)
+
+    def test_qpc_requires_independent_launches_even_with_reused_pid(self):
+        a, b = self.qpc_inputs()
+        rows_a, rows_b = (list(ab.capture_rows(path)) for path in (self.a, self.b))
+        for rows, birth in ((rows_a, 1_340_000_000_000_000_000), (rows_b, 1_340_000_000_100_000_000)):
+            for row in rows:
+                row.update(pid=12, process_created_filetime_ns=birth)
+        self.write(self.a, rows_a)
+        self.write(self.b, rows_b)
+        b.write_text(b.read_text().replace(",32\n", ",12\n"))
+        pair = ab.compare_present(self.a, self.b, a, b, 40, 90, ab.NS, 3 * Q)
+        self.assertTrue(pair["present"]["process_lifetimes_checked"])
+        for row in rows_b:
+            row["process_created_filetime_ns"] = rows_a[0]["process_created_filetime_ns"]
+        self.write(self.b, rows_b)
+        with self.assertRaisesRegex(ValueError, "same process lifetime"):
+            ab.compare_present(self.a, self.b, a, b, 40, 90, ab.NS, 3 * Q)
+
+    def test_qpc_rejects_changed_missing_and_malformed_process_birth(self):
+        a, b = self.qpc_inputs()
+        rows = list(ab.capture_rows(self.b))
+        birth = 1_340_000_000_000_000_000
+        field = "process_created_filetime_ns"
+        for row in rows:
+            row[field] = birth
+        self.write(self.b, rows)
+        pair = ab.compare_present(self.a, self.b, a, b, 40, 90, ab.NS, 3 * Q)
+        self.assertFalse(pair["present"]["process_lifetimes_checked"])
+        for value, error in ((birth + 100, "changes or is missing"), (None, "changes or is missing"),
+                             (True, "invalid process creation time"), (birth + 1, "invalid process creation time")):
+            with self.subTest(value=value):
+                if value is None:
+                    rows[1].pop(field)
+                else:
+                    rows[1][field] = value
+                self.write(self.b, rows)
+                with self.assertRaisesRegex(ValueError, error):
+                    ab.compare_present(self.a, self.b, a, b, 40, 90, ab.NS, 3 * Q)
+                rows[1][field] = birth
 
     def test_trailing_stall_is_reported_separately_from_matched_frame_stats(self):
         a, b = self.qpc_inputs()

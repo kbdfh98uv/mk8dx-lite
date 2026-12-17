@@ -26,6 +26,9 @@ Each JSON line records:
   faults (soft and hard together). For CPU use, divide the change in summed
   CPU time by elapsed real time; 1.0 represents one busy core. The page-fault
   counter is a 32-bit value and can wrap in long sessions.
+- Process creation time from the same read-only handle, in Windows FILETIME
+  nanoseconds. It distinguishes reused PIDs when paired with the PID; it is
+  not the clock used for aligning samples and does not identify the binary.
 - Resource-read wall/CPU duration and elapsed sample midpoint. These costs
   exclude serializing and writing JSON. A stalled read skips missed slots
   instead of producing a burst of backlog samples.
@@ -86,7 +89,13 @@ run. The first frame's interval is excluded because it started before the
 selection. A missing end, skipped frame inside the selection, inconsistent
 clock, different PID, or weak resource coverage prevents the comparison.
 The timestamps align CPU and RAM with the chosen frames; they don't establish
-what caused a stall. The full Windows capture still needs a live test.
+what caused a stall. Launch the engine separately for each run. The frame-anchored comparator
+rejects a changing creation time within either resource file and rejects
+the same PID plus creation time across both files, even with different
+filenames. Older captures without creation times remain readable, with
+`process_lifetimes_checked: false`. This check cannot prove the two runs
+used the same executable or settings. The full Windows capture still needs
+a live test.
 
 Add `--texture-batch-ab` to the frame-anchored command for the unset vs
 32 MiB comparison. It verifies 0 and 32 in the CSVs in that order and

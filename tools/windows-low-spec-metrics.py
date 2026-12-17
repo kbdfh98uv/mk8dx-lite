@@ -110,7 +110,11 @@ class Process:
             raise error
         if self.exited():
             return None
+        created_ns = self.times[0].ns
+        if not created_ns:
+            raise OSError("Windows process creation time is unavailable")
         return {
+            "process_created_filetime_ns": created_ns,
             "working_set_bytes": m.working_set,
             "peak_working_set_bytes": m.peak_working_set,
             "private_commit_bytes": m.private_usage,
