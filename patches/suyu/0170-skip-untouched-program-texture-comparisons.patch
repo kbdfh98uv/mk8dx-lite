@@ -1,0 +1,44 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4479,6 +4479,7 @@
+         // Job pointers stay valid through worker completion.
+         std::vector<std::unique_ptr<TextureTable[]>> texture_blocks;
+         TextureTable* latest_snapshot = nullptr;
++        bool texture_table_touched = false;
+         size_t table_capacity = 0, block_left = 0;
+         TextureTable* next_snapshot = nullptr;
+         // Membership only: discovery order is kept in tex_jobs, never in these sets.
+@@ -4502,7 +4503,10 @@
+                 break;
+             }
+             case Op::BindTexture:
+-                if (c.stage < 6 && c.index < 32) textures[c.stage][c.index] = c.handle;
++                if (c.stage < 6 && c.index < 32) {
++                    textures[c.stage][c.index] = c.handle;
++                    texture_table_touched = true;
++                }
+                 if (c.handle && !no_prefetch && seen_ids.Insert(static_cast<u32>(c.handle & 0xFFFFF))) {
+                     QueueTexturePrefetch(static_cast<u32>(c.handle & 0xFFFFF), tex_jobs, tex_keys);
+                 }
+@@ -4531,7 +4535,8 @@
+                     // A burst often compiles several programs under the
+                     // same texture bindings. Compare only on a new job,
+                     // not on every binding change in a warm frame.
+-                    if (!latest_snapshot || *latest_snapshot != textures) {
++                    if (!latest_snapshot ||
++                        (texture_table_touched && *latest_snapshot != textures)) {
+                         if (block_left == 0) {
+                             block_left = std::clamp<size_t>(table_capacity, 1, 16);
+                             texture_blocks.push_back(std::make_unique_for_overwrite<TextureTable[]>(block_left));
+@@ -4542,6 +4547,10 @@
+                         latest_snapshot = next_snapshot++;
+                         *latest_snapshot = textures;
+                     }
++                    // No subsequent job needs a comparison until a valid
++                    // texture write. Keep the comparison after writes so
++                    // redundant or reverted bindings still share a snapshot.
++                    texture_table_touched = false;
+                     jobs.emplace_back(key, latest_snapshot);
+                 }
+                 break;
