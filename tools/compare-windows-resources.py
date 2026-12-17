@@ -106,7 +106,13 @@ def present_window(path, first_frame, span, *, texture_budget=None):
                 if stamp > start + span:
                     overlap_ns = start + span - prior[1]
                     if overlap_ns > max(NS // 10, min(NS // 4, span // 4)):
-                        raise ValueError(f"{path.name}: insufficient present coverage near end")
+                        # A long stall is still observed if the next consecutive
+                        # row independently reports the elapsed interval. The
+                        # recorded interval and QPC stamp are taken separately;
+                        # allow 5 ms of skew without trusting a timestamp jump.
+                        qpc_interval_ms = (stamp - prior[1]) / 1e6
+                        if abs(qpc_interval_ms - dt) > 5:
+                            raise ValueError(f"{path.name}: insufficient present coverage near end")
                     if len(times) < 3:
                         raise ValueError(f"{path.name}: fewer than three complete present intervals")
                     ordered = sorted(times)
