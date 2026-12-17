@@ -1,0 +1,79 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+index 877cd7f..e133964 100644
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -12093,14 +12093,22 @@
+     // Keep this off during normal play; the file is local and contains no game assets or code.
+     std::ofstream low_spec_present_log;
+     bool low_spec_present_opened = false;
++#ifdef _WIN32
++    u64 low_spec_last_present_ns = 0;
++#else
+     std::chrono::steady_clock::time_point low_spec_last_present{};
++#endif
+     u64 low_spec_present_rows = 0;
+     u64 low_spec_texture_batch_splits = 0;
+     u64 low_spec_texture_batch_oversized = 0;
+     void RecordLowSpecPresent(VkResult result) {
+         static const char* const path = std::getenv("KARTRECOMP_LOW_SPEC_PRESENT_CSV");
+         if (!path || !*path) return;
++#ifdef _WIN32
++        const u64 now = WindowsPresentClockNs();
++#else
+         const auto now = std::chrono::steady_clock::now();
++#endif
+         if (!low_spec_present_opened) {
+             low_spec_present_opened = true;
+             low_spec_present_log.open(path, std::ios::out | std::ios::trunc);
+@@ -12110,14 +12118,26 @@
+         }
+         if (!low_spec_present_log) return;
+         // Do not count interpolated frames or bridge across failed presents / FG periods.
++#ifdef _WIN32
++        // One QPC observation is both the CSV timestamp and the interval endpoint.
++        // Do not bridge a missing/backwards sample or a failed/generated present.
++        if (fg_on || fg_generated || result != VK_SUCCESS || !now) {
++            low_spec_last_present_ns = 0;
++            return;
++        }
++        const u64 previous = low_spec_last_present_ns;
++        low_spec_last_present_ns = now;
++        if (previous && now > previous) {
++            const double ms = static_cast<double>(now - previous) / 1'000'000.0;
++            const u64 monotonic_ns = now;
++            const u64 pid = static_cast<u64>(::GetCurrentProcessId());
++#else
+         if (fg_on || fg_generated || result != VK_SUCCESS) {
+             low_spec_last_present = {};
+             return;
+         }
+         if (low_spec_last_present.time_since_epoch().count() != 0) {
+             const double ms = std::chrono::duration<double, std::milli>(now - low_spec_last_present).count();
+-            const u64 capacity = ring_size / kFlights;
+-            const u64 used = ring_head - flight * capacity;
+             u64 monotonic_ns = 0, pid = 0;
+ #if defined(__linux__)
+             // A shared timebase with the Linux resource sampler, not scanout.
+@@ -12126,17 +12146,19 @@
+                 monotonic_ns = static_cast<u64>(stamp.tv_sec) * 1'000'000'000 + stamp.tv_nsec;
+                 pid = static_cast<u64>(getpid());
+             }
+-#elif defined(_WIN32)
+-            monotonic_ns = WindowsPresentClockNs();
+-            if (monotonic_ns) pid = static_cast<u64>(::GetCurrentProcessId());
+ #endif
++#endif
++            const u64 capacity = ring_size / kFlights;
++            const u64 used = ring_head - flight * capacity;
+             low_spec_present_log << fmt::format("{},{:.6f},{},{},{},{},{},{},{},{},{},{}\n",
+                                                 frames, ms, used, capacity, ring_overflows, monotonic_ns, pid, TextureBatchMiB(),
+                                                 low_spec_texture_batch_splits, low_spec_texture_batch_oversized,
+                                                 textures_deferred_frames, skip_deferred);
+             if (++low_spec_present_rows % 120 == 0) low_spec_present_log.flush();
+         }
++#ifndef _WIN32
+         low_spec_last_present = now;
++#endif
+     }
+ 
+     // Guest side
