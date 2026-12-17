@@ -1,0 +1,89 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2288,6 +2288,7 @@
+                 if ((qprops[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && present) {
+                     physical = pd;
+                     family = i;
++                    timestamp_valid_bits = qprops[i].timestampValidBits;
+                     break;
+                 }
+             }
+@@ -2515,15 +2516,7 @@
+         for (auto& f : flights) vk.vkCreateSemaphore(device, &sci, nullptr, &f.acquired);
+         acquired = flights[0].acquired;
+         vk.vkCreateSemaphore(device, &sci, nullptr, &rendered);
+-        {
+-            VkQueryPoolCreateInfo gqci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+-            gqci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+-            gqci.queryCount = 4 * kFlights;
+-            VkQueryPool queries = VK_NULL_HANDLE;
+-            if (vk.vkCreateQueryPool(device, &gqci, nullptr, &queries) == VK_SUCCESS) {
+-                gpu_queries = queries;
+-            }
+-        }
++        gpu_queries = CreateTimingPool(4 * kFlights);
+         vk.vkAllocateCommandBuffers(device, &cbai, &cmd2);
+         vk.vkCreateFence(device, &fci, nullptr, &fence2);
+         vk.vkCreateSemaphore(device, &sci, nullptr, &acquired2);
+@@ -8976,6 +8969,17 @@
+         return true;
+     }
+ 
++    VkQueryPool CreateTimingPool(u32 count) {
++        // Timestamp commands are invalid on a queue family that reports zero valid bits.
++        if (!timestamp_valid_bits || !(timestamp_period > 0.0f)) return VK_NULL_HANDLE;
++        VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
++        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
++        info.queryCount = count;
++        VkQueryPool pool = VK_NULL_HANDLE;
++        if (vk.vkCreateQueryPool(device, &info, nullptr, &pool) != VK_SUCCESS) return VK_NULL_HANDLE;
++        return pool;
++    }
++
+     bool InitMv() {
+         if (mv_pipe) return true;
+         if (mv_failed) return false;
+@@ -8991,10 +8995,7 @@
+         vk.vkCreateSampler(device, &sci, nullptr, &mv_sampler);
+         sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+         vk.vkCreateSampler(device, &sci, nullptr, &mv_linear);
+-        VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+-        qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+-        qci.queryCount = 2 * kFlights;
+-        vk.vkCreateQueryPool(device, &qci, nullptr, &mv_queries);
++        mv_queries = CreateTimingPool(2 * kFlights);
+         const VkDescriptorSetLayoutBinding bindings[8] = {
+             {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+             {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+@@ -9489,14 +9490,18 @@
+         WaitPrevFrame();
+         vk.vkUpdateDescriptorSets(device, 8, w, 0, nullptr);
+         MemoryBarrier();
+-        vk.vkCmdResetQueryPool(cmd, mv_queries, flight * 2, 2);
+-        vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, mv_queries, flight * 2);
++        if (mv_queries) {
++            vk.vkCmdResetQueryPool(cmd, mv_queries, flight * 2, 2);
++            vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, mv_queries, flight * 2);
++        }
+         vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mv_pipe);
+         vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, mv_layout, 0, 1, &mv_set, 0, nullptr);
+         WriteOtherPushConstants(mv_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+         vk.vkCmdDispatch(cmd, (low->width + 7) / 8, (low->height + 7) / 8, 1);
+-        vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, mv_queries, flight * 2 + 1);
+-        flights[flight].mv_pending = true;
++        if (mv_queries) {
++            vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, mv_queries, flight * 2 + 1);
++            flights[flight].mv_pending = true;
++        }
+         MemoryBarrier();
+         if (objmv_record && push.valid > 0.5f) RunObjectMotion(low, vis);
+         {
+@@ -12571,6 +12576,7 @@
+     int race_log_count = 0;
+     std::set<u64> cam_scanned;
+     u32 cam_logs = 0;
++    u32 timestamp_valid_bits = 0;
+     float timestamp_period = 1.0f;
+     VkQueryPool mv_queries = VK_NULL_HANDLE;
+     VkQueryPool gpu_queries = VK_NULL_HANDLE; ///< GPU time of the frame: start, upscale point start and end, end
