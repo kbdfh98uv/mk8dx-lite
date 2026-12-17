@@ -1,0 +1,48 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3852,10 +3852,7 @@
+         std::array<u64, 8> blend{};
+         u32 polygon = 0x14; // fill, CCW, no culling
+         u32 polygon_offset = 0; ///< NVN offset enables (4 = fill), from the state's setter
+-        float bias_factor = 0, bias_units = 0, bias_clamp = 0;
+         bool depth_clamp = false;            ///< SetDepthClamp: no near/far clipping
+-        float blend_color[4]{};              ///< SetBlendColor (dynamic state)
+-        float depth_near = 0, depth_far = 1; ///< SetDepthRange
+         bool discard = false; // rasterizer discard: draws produce no fragments
+         u32 uint_output_mask = 0; ///< refreshed whenever color_formats is populated
+         std::vector<Image*> colors;
+@@ -3873,6 +3870,10 @@
+     };
+ 
+     struct DrawState : PipelineWalkState {
++        // Dynamic draw state is not needed by the pipeline prebuild walk.
++        float bias_factor = 0, bias_units = 0, bias_clamp = 0;
++        float blend_color[4]{};              ///< SetBlendColor (dynamic state)
++        float depth_near = 0, depth_far = 1; ///< SetDepthRange
+         struct Range {
+             u64 address = 0, size = 0;
+             u64 snapshot = 0; ///< offset + 1 into Frame::snapshot, or 0
+@@ -4693,22 +4694,12 @@
+                 st.polygon_offset = c.index;
+                 break;
+             }
+-            case Op::PolygonOffset:
+-                st.bias_factor = c.rgba[0];
+-                st.bias_units = c.rgba[1];
+-                st.bias_clamp = c.rgba[2];
+-                break;
+             case Op::DepthClamp: {
+                 const bool enabled = c.index != 0;
+                 if (st.depth_clamp == enabled) continue;
+                 st.depth_clamp = enabled;
+                 break;
+             }
+-            case Op::BlendColor: std::copy(std::begin(c.rgba), std::end(c.rgba), st.blend_color); break;
+-            case Op::DepthRange:
+-                st.depth_near = c.rgba[0];
+-                st.depth_far = c.rgba[1];
+-                break;
+             case Op::RasterizerDiscard: {
+                 const bool enabled = c.index != 0;
+                 if (st.discard == enabled) continue;
