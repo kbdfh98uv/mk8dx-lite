@@ -1,0 +1,76 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -471,12 +471,18 @@
+     return cbuf_offset >= kTextureHandleBase ? (cbuf_offset - kTextureHandleBase) / 8 : 0xFFFF;
+ }
+ 
++constexpr size_t TextureHandleCount(size_t bytes) {
++    return bytes > kTextureHandleBase
++               ? std::min<size_t>(32, (bytes - kTextureHandleBase) / sizeof(u64))
++               : 0;
++}
++
+ void WriteTextureHandleCbuf(u8* dst, size_t bytes, const std::array<u64, 32>& handles) {
+     if (bytes < kTextureHandleBase + sizeof(u64)) {
+         std::memset(dst, 0, bytes);
+         return;
+     }
+-    const size_t count = std::min(handles.size(), (bytes - kTextureHandleBase) / sizeof(u64));
++    const size_t count = TextureHandleCount(bytes);
+     const size_t payload = count * sizeof(u64);
+     std::memset(dst, 0, kTextureHandleBase);
+     // Fixed-size pair copies keep short tables on the inline path.
+@@ -3799,6 +3805,27 @@
+         return offset;
+     }
+ 
++    struct TextureHandleUpload {
++        u64 size = 0;
++        u64 offset = 0;
++        std::array<u64, 32> handles; // compare in CPU memory, not the mapped Vulkan ring
++    };
++
++    std::optional<u64> TextureHandleUniformOffset(
++        u64 size, const std::array<u64, 32>& handles, TextureHandleUpload& last) {
++        const size_t payload = TextureHandleCount(size) * sizeof(u64);
++        if (last.size == size && std::memcmp(last.handles.data(), handles.data(), payload) == 0) {
++            return last.offset;
++        }
++        const auto off = Allocate(size, ubo_align);
++        if (!off) return std::nullopt;
++        WriteTextureHandleCbuf(ring_ptr + *off, size, handles);
++        std::memcpy(last.handles.data(), handles.data(), payload);
++        last.size = size;
++        last.offset = *off;
++        return off;
++    }
++
+     // ReadGpuMemory writes the entire active prefix, zero-filling holes.
+     // No draw keeps a pointer past this read/copy, so growth need not retain
+     // old bytes or zero the new allocation before the read.
+@@ -6478,6 +6505,8 @@
+                     // Hardware cbuf 1 holds the compiler's literal constants, placed
+                     // after the code (see ConstantsAddress).
+                     off = UploadGpu(stage.constants, size, ubo_align);
++                } else if (size != 0 && slot == 2 && stage.info.storage_buffers_descriptors.empty()) {
++                    off = TextureHandleUniformOffset(size, st.textures[nvn_stage], texture_handle_uploads[nvn_stage]);
+                 } else if (size != 0 && slot != 2 && !(slot == 0 && nvn_stage < 5) &&
+                            stage.info.storage_buffers_descriptors.empty()) {
+                     // No generated bindings or storage-descriptor reads into this span.
+@@ -11278,6 +11307,7 @@
+         ring_head = flight * (ring_size / kFlights);
+         zero_vertex_offset.reset();
+         zero_uniform_size = 0;
++        for (auto& upload : texture_handle_uploads) upload.size = 0;
+         ApplyOverlay();
+         UpdateJitter();
+         ScanTextureDescriptors();
+@@ -12459,6 +12489,7 @@
+     VkDeviceMemory ring_memory = VK_NULL_HANDLE;
+     u8* ring_ptr = nullptr;
+     u64 ring_head = 0;
++    std::array<TextureHandleUpload, 6> texture_handle_uploads;
+     u64 zero_uniform_offset = 0, zero_uniform_size = 0; ///< reset with each flight
+     std::optional<u64> zero_vertex_offset; ///< invalidated at every flight ring reset
+     bool jitter_enabled = false; ///< KARTRECOMP_JITTER
