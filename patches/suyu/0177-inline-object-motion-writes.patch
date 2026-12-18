@@ -1,0 +1,68 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -9253,6 +9253,35 @@
+         ++objmv_stat_recorded;
+     }
+ 
++    // Replay needs temporary live info pointers, without modifying the stored
++    // writes. Keep small lists on the stack; reuse a fallback for large lists.
++    struct ObjectMotionWriteScratch {
++        std::array<VkWriteDescriptorSet, 16> local;
++        std::vector<VkWriteDescriptorSet> overflow;
++
++        std::span<const VkWriteDescriptorSet> Prepare(std::span<const VkWriteDescriptorSet> writes,
++                 std::span<const u32> info_indices, std::span<const VkDescriptorBufferInfo> buffers,
++                 std::span<const VkDescriptorImageInfo> images) {
++            VkWriteDescriptorSet* out = local.data();
++            if (writes.size() > local.size()) {
++                overflow.resize(writes.size());
++                out = overflow.data();
++            }
++            for (size_t i = 0; i < writes.size(); ++i) {
++                auto& f = out[i];
++                f = writes[i];
++                const u32 info = info_indices[i];
++                if (f.dstSet == VK_NULL_HANDLE) {
++                    f.pBufferInfo = &buffers[info];
++                } else {
++                    f.pImageInfo = &images[info];
++                }
++                f.dstSet = VK_NULL_HANDLE;
++            }
++            return {out, writes.size()};
++        }
++    };
++
+     /// Draws the kept opaque draws with the motion pipelines: object vectors and a zero mismatch where a draw's surface is the
+     /// visible one, this frame's capture for the next. Runs after the camera/matching pass wrote its vectors.
+     void RunObjectMotion(Image* low, Image* vis) {
+@@ -9289,7 +9318,7 @@
+         op.depth_scale[1] = static_cast<float>(hook_depth->height) / static_cast<float>(std::max(1u, low->height));
+         op.debug = vis ? 1u : 0u;
+         op.tolerance = tolerance;
+-        std::vector<VkWriteDescriptorSet> fixed;
++        ObjectMotionWriteScratch write_scratch;
+         u64 used = 0;
+         VkPipeline bound = VK_NULL_HANDLE;
+         DrawDynamicState motion_dynamic;
+@@ -9323,17 +9352,8 @@
+                 bound = d.pipeline;
+             }
+             if (d.push) {
+-                fixed.assign(objmv_writes.begin() + d.write_first, objmv_writes.begin() + d.write_first + d.write_count);
+-                for (u32 k = 0; k < d.write_count; ++k) {
+-                    VkWriteDescriptorSet& f = fixed[k];
+-                    const u32 info = objmv_write_info[d.write_first + k];
+-                    if (f.dstSet == VK_NULL_HANDLE) {
+-                        f.pBufferInfo = &objmv_buffer_infos[info];
+-                    } else {
+-                        f.pImageInfo = &objmv_image_infos[info];
+-                    }
+-                    f.dstSet = VK_NULL_HANDLE;
+-                }
++                const auto fixed = write_scratch.Prepare(std::span{objmv_writes}.subspan(d.write_first, d.write_count),
++                    std::span{objmv_write_info}.subspan(d.write_first, d.write_count), objmv_buffer_infos, objmv_image_infos);
+                 vk.vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d.layout, 0, d.write_count, fixed.data());
+             } else {
+                 vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d.layout, 0, 1, &d.set, 0, nullptr);
