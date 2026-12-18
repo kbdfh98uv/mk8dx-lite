@@ -80,6 +80,8 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(p["baseline"]["p99_ms"], 55)
         self.assertEqual(p["candidate"]["median_ms"], 22)
         self.assertEqual(p["delta_candidate_minus_baseline_ms"]["p95_ms"], 6)
+        self.assertEqual(p["baseline"]["longest_observed_slow_streak_30hz_ms"], 55)
+        self.assertEqual(p["delta_candidate_minus_baseline_ms"]["longest_observed_slow_streak_30hz_ms"], 0)
 
     def test_cpu_window_boundary_and_no_completions_during_stall(self):
         a, b = self.qpc_inputs()
@@ -248,6 +250,25 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(measured["p99_ms"], 247)
         self.assertEqual(measured["max_observed_present_gap_ms"], 250)
         self.assertEqual(measured["over_50_ms"]["intervals"], 1)
+
+    def test_observed_slow_streak_clips_at_cutoff_without_changing_complete_stats(self):
+        a, _ = self.qpc_inputs()
+        header, first, *_ = a.read_text().splitlines()
+        frame, _, stamp, pid = map(int, first.split(","))
+        elapsed = 0
+        rows = [header, first]
+        for j, gap_ms in enumerate((20, 45, 50, 15, 40, 60, 500), 1):
+            elapsed += gap_ms * 1_000_000
+            rows.append(f"{frame+j},{gap_ms},{stamp+elapsed},{pid}")
+        a.write_text("\n".join(rows) + "\n")
+        for overlap, expected in ((0, 100), (33_333_333, 100),
+                                  (33_333_334, 133.333334), (140_000_000, 240)):
+            with self.subTest(overlap=overlap):
+                _, _, metrics = ab.present_window(a, frame, 230_000_000 + overlap)
+                self.assertEqual(metrics["intervals"], 6)
+                self.assertEqual(metrics["max_complete_interval_ms"], 60)
+                self.assertEqual(metrics["slower_than_30hz"]["longest_run_ms"], 100)
+                self.assertAlmostEqual(metrics["longest_observed_slow_streak_30hz_ms"], expected)
 
     def test_interval_starting_at_exact_cutoff_does_not_overlap(self):
         a, _ = self.qpc_inputs()

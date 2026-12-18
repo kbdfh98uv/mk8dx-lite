@@ -100,6 +100,12 @@ longest QPC gap inside the selected span, counting only the in-window portion
 of the last interval. If the next present arrives 500 ms after the last one but
 only 240 ms fall inside the window, the trailing gap contributes 240 ms. Use this
 to flag time without a present, not to infer swap, scanout or GPU stalls.
+`longest_observed_slow_streak_30hz_ms` sums consecutive QPC gaps longer
+than 1/30 second. The last gap joins the streak only if its in-window portion
+exceeds that budget on its own. For example, 40 ms and 60 ms back to back
+plus 140 ms of a trailing gap give a 240 ms observed streak, while the
+complete-interval streak remains 100 ms. The paired result reports the change
+in the observed streak separately from p95/p99.
 `max_complete_interval_ms`, p95 and p99 still exclude the trailing partial
 interval. Re-record a trace if the clocks disagree. New
 engine captures derive both values from one QPC reading per present. The 5 ms

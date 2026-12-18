@@ -85,7 +85,7 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
             raise ValueError(f"{path.name}: incompatible present CSV")
         start = prior = pid = None
         times = []
-        max_observed_gap_ns = 0
+        max_observed_gap_ns = observed_slow_run_ns = longest_observed_slow_run_ns = 0
         first_counts = counts = None
         for r in reader:
             try:
@@ -115,7 +115,16 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
                     if abs(qpc_interval_ms - dt) > PRESENT_CLOCK_SKEW_MS:
                         raise ValueError(f"{path.name}: present interval disagrees with Windows QPC "
                                          f"at frame {frame}")
-                    max_observed_gap_ns = max(max_observed_gap_ns, min(stamp, end) - prior[1])
+                    observed_ns = min(stamp, end) - prior[1]
+                    max_observed_gap_ns = max(max_observed_gap_ns, observed_ns)
+                    # Compare integer QPC nanoseconds to the exact 1/30 s budget.
+                    # A short trailing overlap alone is not evidence of a slow frame.
+                    if observed_ns * 30 > NS:
+                        observed_slow_run_ns += observed_ns
+                        longest_observed_slow_run_ns = max(longest_observed_slow_run_ns,
+                                                           observed_slow_run_ns)
+                    else:
+                        observed_slow_run_ns = 0
                 if stamp <= end:
                     if completions is not None:
                         completions.append(stamp)
@@ -134,6 +143,7 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
                         "max_complete_interval_ms": ordered[-1],
                         # QPC time without a completion, clipped to the comparison window.
                         "max_observed_present_gap_ms": max_observed_gap_ns / 1e6,
+                        "longest_observed_slow_streak_30hz_ms": longest_observed_slow_run_ns / 1e6,
                         # Do not dilute matched statistics with a frame that extends past the endpoint.
                         # Its overlap can still be a stall seen by the player before the endpoint.
                         "trailing_partial_interval": {
@@ -217,11 +227,11 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
         "process_lifetimes_checked": have_lifetimes,
         "delta_candidate_minus_baseline_ms": {
             key: round(frames_b[key] - frames_a[key], 6)
-            for key in ("median_ms", "p95_ms", "p99_ms")
+            for key in ("median_ms", "p95_ms", "p99_ms", "longest_observed_slow_streak_30hz_ms")
         },
         "note": ("Native queue-present returns, not display scanout. Boundary intervals are separate "
-                 "from matched statistics. Max observed gap includes any in-window part of the last gap. "
-                 "It does not identify the cause of a stall. CPU per completion uses only the resource sample span; "
+                 "from matched statistics. QPC gap and slow-streak metrics count only in-window time. "
+                 "They do not identify the cause of a stall. CPU per completion uses only the resource sample span; "
                  "it is not per-frame instrumentation. Verify the same race marker in both runs."),
     }
     return result
