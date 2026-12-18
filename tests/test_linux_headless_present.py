@@ -3,13 +3,16 @@
 """Run an original clear/submit/present fixture with an already built Linux Ninja engine.
 
 Usage: test_linux_headless_present.py BUILD_DIR
-Requires compile_commands.json and a Vulkan driver with VK_EXT_headless_surface.
+Requires compile_commands.json. By default the Vulkan driver must support
+VK_EXT_headless_surface; Wayland mode instead needs a live Wayland socket.
 With Mesa software Vulkan set VK_DRIVER_FILES to the Lavapipe ICD manifest.
 The fixture relinks in a temp directory; it does not modify the engine binary.
 No title assets are used. The default does not open a window.
 Set DOT_TEST_WAYLAND=1 from an active Wayland session to use the production
 SDL/Vulkan window and verify eight presented images without X11 fallback.
 That mode does not run the headless dispatch-table instrumentation options.
+Set DOT_TEST_PRESENT_REPORT to a new JSON file to retain verified image
+checksums and binary provenance. The report is not a gameplay benchmark.
 Set DOT_TEST_FSR_FLIGHT=1 to use FSR1 and require eight allocations and six
 resets across two fenced flight pools. The default path requires zero of both.
 Set DOT_TEST_INDEX_BINDING=1 to exercise the production index-binding wrapper
@@ -33,11 +36,13 @@ an instrumented renderer during software Vulkan presentation. Inputs are
 synthetic and do not exercise any game textures or race.
 """
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -115,6 +120,31 @@ def add_allocated_set_probe(source):
 """
 
 
+def require_wayland_socket(env):
+    """Check the explicit Unix socket before spending time building the fixture."""
+    display = Path(env.get("WAYLAND_DISPLAY") or "wayland-0")
+    if not display.is_absolute():
+        runtime = env.get("XDG_RUNTIME_DIR")
+        if not runtime or not Path(runtime).is_absolute():
+            raise ValueError("Wayland unavailable: set XDG_RUNTIME_DIR or use an absolute WAYLAND_DISPLAY")
+        display = Path(runtime) / display
+    try:
+        mode = display.stat().st_mode
+    except OSError as exc:
+        raise ValueError(f"Wayland unavailable: cannot stat the display socket ({exc.strerror})") from exc
+    if not stat.S_ISSOCK(mode):
+        raise ValueError("Wayland unavailable: the selected display is not a Unix socket")
+    return display
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def main(build):
     build = build.resolve()
     wayland = os.environ.get("DOT_TEST_WAYLAND") == "1"
@@ -122,6 +152,8 @@ def main(build):
             "FSR_FLIGHT", "INDEX_BINDING", "PUSH_CONSTANTS", "PASS_PUSH", "VERTEX_BINDING",
             "DRAW_SCISSOR", "ALLOCATED_SET", "PREFETCH_KEYS")):
         raise ValueError("the Wayland window test cannot be combined with headless probes")
+    endpoint = require_wayland_socket(os.environ) if wayland else None
+    report = os.environ.get("DOT_TEST_PRESENT_REPORT")
     commands = json.loads((build / "compile_commands.json").read_text())
     recipe = next(c for c in commands if c["file"].endswith("/suyu_cmd/suyu.cpp")
                   and "mk8d-engine.dir" in c["command"])
@@ -341,7 +373,7 @@ def main(build):
             (tmp / name).mkdir(mode=0o700)
         present = tmp / "present.csv"
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("KARTRECOMP_", "SUYU_")) and k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+               if not k.startswith(("KARTRECOMP_", "SUYU_")) and k not in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET")}
         env.update(HOME=str(tmp / "home"), XDG_DATA_HOME=str(tmp / "data"), XDG_CONFIG_HOME=str(tmp / "config"),
                    XDG_CACHE_HOME=str(tmp / "cache"), XDG_RUNTIME_DIR=str(tmp / "runtime"),
                    DOT_HEADLESS_PRESENT_FIXTURE="1", KARTRECOMP_NATIVE_GPU="shadow",
@@ -357,11 +389,10 @@ def main(build):
             # above and the fixture additionally checks SDL's actual driver.
             env.pop("SDL_VIDEODRIVER", None)
             env["SDL_VIDEO_DRIVER"] = "wayland"
-            for key in ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"):
-                if key in os.environ:
-                    env[key] = os.environ[key]
-                else:
-                    env.pop(key, None)
+            env["WAYLAND_DISPLAY"] = str(endpoint)
+            runtime = os.environ.get("XDG_RUNTIME_DIR")
+            if runtime and Path(runtime).is_absolute():
+                env["XDG_RUNTIME_DIR"] = runtime
         result = subprocess.run([str(exe), "--module-dir", str(modules)], cwd=tmp, env=env,
                                 stderr=subprocess.PIPE if prefetch_probe else None,
                                 text=True, timeout=40)
@@ -376,16 +407,38 @@ def main(build):
         assert all(int(r["ring_overflows"]) == 0 for r in rows)
         frames = sorted(tmp.rglob("shot_*_ov_*.ppm"))
         assert len(frames) == 8, "missing swapchain images"
+        images = []
         for frame in frames:
-            header, shape, maximum, pixels = frame.read_bytes().split(b"\n", 3)
+            ppm = frame.read_bytes()
+            header, shape, maximum, pixels = ppm.split(b"\n", 3)
             width, height = map(int, shape.split())
             assert header == b"P6" and maximum == b"255" and len(pixels) == width * height * 3
             center = ((height // 2) * width + width // 2) * 3
             red, green, blue = pixels[center:center+3]
             assert green >= 150 and green > max(red, blue) + 70, (frame.name, red, green, blue)
+            if report:
+                images.append({"width": width, "height": height,
+                               "sha256": hashlib.sha256(ppm).hexdigest()})
         kind = "native Wayland" if wayland else "headless"
+        if report:
+            evidence = {
+                "schema_version": 1,
+                "fixture": "synthetic_clear_submit_present",
+                "presentation": "wayland" if wayland else "headless",
+                "engine_version": match[1],
+                "engine_sha256": sha256_file(build / "bin" / "mk8d-engine"),
+                "probe_sha256": sha256_file(exe),
+                "intervals_verified": len(rows),
+                "images_verified": images,
+            }
+            with Path(report).open("x", encoding="utf-8") as f:
+                json.dump(evidence, f, indent=2)
+                f.write("\n")
         print(f"PASS: eight verified swapchain images and seven consecutive {kind} present intervals")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    try:
+        main(Path(sys.argv[1]))
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
