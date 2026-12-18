@@ -68,11 +68,51 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(r["baseline"]["start_s"], 0.25)
         self.assertEqual(r["candidate"]["start_s"], 0.75)
         self.assertEqual(r["baseline"]["samples"], 3)
+        for label, count in (("baseline", 31), ("candidate", 23)):
+            usage = r[label]
+            cpu = usage["engine_cpu_per_present"]
+            self.assertEqual(usage["cpu_sampled_ns"], 500_000_000)
+            self.assertEqual(cpu["completed_intervals"], count)
+            self.assertEqual(cpu["sampled_window_share"], 0.5)
+            self.assertAlmostEqual(cpu["cpu_ms_per_completion"], 500 / count)
         p = r["present"]
         self.assertFalse(p["process_lifetimes_checked"])
         self.assertEqual(p["baseline"]["p99_ms"], 55)
         self.assertEqual(p["candidate"]["median_ms"], 22)
         self.assertEqual(p["delta_candidate_minus_baseline_ms"]["p95_ms"], 6)
+
+    def test_cpu_window_boundary_and_no_completions_during_stall(self):
+        a, b = self.qpc_inputs()
+        cases = ((self.a, a, 12, 17 * ab.NS, 40),
+                 (self.b, b, 32, 98 * ab.NS, 90))
+        for log, csv, pid, origin, frame in cases:
+            offset = Q
+            rows = self.make([offset + t * 1_000_000 for t in (16, 40, 64)])
+            for row in rows:
+                row.update(clock="windows-qpc", pid=pid, monotonic_ns=origin + row["elapsed_ns"])
+            self.write(log, rows)
+            rows = ["frame,interval_ms,monotonic_ns,pid"]
+            timestamp = origin + offset
+            durations = [0, 16, 16, 16, 16, 600]
+            for j, duration in enumerate(durations):
+                timestamp += duration * 1_000_000
+                rows.append(f"{frame+j},{duration or 999},{timestamp},{pid}")
+            csv.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+        exact = ab.compare_present(self.a, self.b, a, b, 40, 90, 64_000_000, Q)
+        for label in ("baseline", "candidate"):
+            cpu = exact[label]["engine_cpu_per_present"]
+            self.assertEqual(cpu["completed_intervals"], 3)  # 32, 48, 64, not 16
+            self.assertAlmostEqual(cpu["cpu_ms_per_completion"], 16)
+        for log, _, pid, origin, _ in cases:
+            rows = self.make([Q + t * 1_000_000 for t in (100, 200, 300, 400)])
+            for row in rows:
+                row.update(clock="windows-qpc", pid=pid, monotonic_ns=origin + row["elapsed_ns"])
+            self.write(log, rows)
+        report = ab.compare_present(self.a, self.b, a, b, 40, 90, 550_000_000, Q)
+        for label in ("baseline", "candidate"):
+            self.assertEqual(report[label]["engine_cpu_per_present"]["completed_intervals"], 0)
+            self.assertIsNone(report[label]["engine_cpu_per_present"]["cpu_ms_per_completion"])
 
     def test_qpc_requires_independent_launches_even_with_reused_pid(self):
         a, b = self.qpc_inputs()

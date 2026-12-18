@@ -3,6 +3,7 @@
 """Compare matched Windows resource windows, optionally anchored to present frames."""
 
 import argparse
+from bisect import bisect_right
 import csv
 import json
 import math
@@ -76,7 +77,7 @@ def texture_counters(path, row, budget, previous):
     return values
 
 
-def present_window(path, first_frame, span, *, texture_budget=None):
+def present_window(path, first_frame, span, *, texture_budget=None, completions=None):
     """Use intervals with both endpoints inside the QPC window."""
     with path.open(encoding="utf-8", newline="") as file:
         reader = csv.DictReader(file)
@@ -114,6 +115,8 @@ def present_window(path, first_frame, span, *, texture_budget=None):
                         raise ValueError(f"{path.name}: present interval disagrees with Windows QPC "
                                          f"at frame {frame}")
                 if stamp <= end:
+                    if completions is not None:
+                        completions.append(stamp)
                     if texture_budget is not None:
                         counts = texture_counters(path, r, texture_budget, counts)
                     times.append(dt)
@@ -178,8 +181,11 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
                     *, texture_batch_ab=False):
     if present_a.samefile(present_b):
         raise ValueError("baseline and candidate must be independent present files")
-    pid_a, stamp_a, frames_a = present_window(present_a, first_a, span, texture_budget=0 if texture_batch_ab else None)
-    pid_b, stamp_b, frames_b = present_window(present_b, first_b, span, texture_budget=32 if texture_batch_ab else None)
+    completions_a, completions_b = [], []
+    pid_a, stamp_a, frames_a = present_window(
+        present_a, first_a, span, texture_budget=0 if texture_batch_ab else None, completions=completions_a)
+    pid_b, stamp_b, frames_b = present_window(
+        present_b, first_b, span, texture_budget=32 if texture_batch_ab else None, completions=completions_b)
     origin_a, created_a = resource_origin(baseline, pid_a)
     origin_b, created_b = resource_origin(candidate, pid_b)
     have_lifetimes = created_a is not None and created_b is not None
@@ -190,6 +196,17 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
     if min(start_a, start_b) < 0:
         raise ValueError("start the resource sampler before the selected first frame")
     result = compare(baseline, candidate, start_a, start_b, span, gap)
+    for label, origin, completions in (("baseline", origin_a, completions_a),
+                                        ("candidate", origin_b, completions_b)):
+        usage = result[label]
+        begin, end = usage["cpu_sampled_elapsed_range_ns"]
+        # Align using integer QPC nanoseconds, not rounded seconds or average FPS.
+        count = bisect_right(completions, origin + end) - bisect_right(completions, origin + begin)
+        usage["engine_cpu_per_present"] = {
+            "completed_intervals": count,
+            "sampled_window_share": (end - begin) / span,
+            "cpu_ms_per_completion": usage["cpu_sampled_ns"] / (1e6 * count) if count else None,
+        }
     result["present"] = {
         "baseline": frames_a, "candidate": frames_b,
         "process_lifetimes_checked": have_lifetimes,
@@ -198,7 +215,8 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
             for key in ("median_ms", "p95_ms", "p99_ms")
         },
         "note": ("Native queue-present returns, not display scanout. Boundary intervals are separate "
-                 "from matched statistics; verify the same race marker in both runs."),
+                 "from matched statistics. CPU per completion uses only the resource sample span; "
+                 "it is not per-frame instrumentation. Verify the same race marker in both runs."),
     }
     return result
 
@@ -227,6 +245,8 @@ def summarize(path, start, span, max_gap):
         "median_interval_s": median(gaps) / NS, "max_coverage_gap_s": maximum / NS,
         "median_read_wall_ms": median(r["read_wall_ns"] for r in rows) / 1e6,
         "median_read_cpu_ms": median(r["read_cpu_ns"] for r in rows) / 1e6,
+        "cpu_sampled_elapsed_range_ns": [ticks[0], ticks[-1]],
+        "cpu_sampled_ns": cpu,
         "mean_cpu_cores": round(cpu / dt, 6),
         "page_faults_per_second": None if wrapped else round((faults[-1] - faults[0]) * NS / dt, 6),
     }
