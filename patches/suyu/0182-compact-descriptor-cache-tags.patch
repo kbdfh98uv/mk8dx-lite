@@ -1,0 +1,67 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -505,11 +505,38 @@
+ /// memory reads). The game writes its pools before it records the draws that use them, and the renderer reads guest memory as of
+ /// record time anyway. One cache per thread (the speculative builder reads them too); KARTRECOMP_DESC_CACHE=0 turns it off.
+ std::atomic<u64> g_desc_generation{1};
+-struct DescCacheEntry {
+-    u64 gen = 0;
+-    u32 id = 0;
+-    bool ok = false;
+-    std::array<u8, 32> raw{};
++template <size_t Count>
++struct DescCacheTable {
++    static constexpr u64 kValid = 2;
++    static constexpr u64 kReadable = 1;
++
++    struct Entry {
++        u64 tag = 0;
++        std::array<u8, 32> raw;
++    };
++    static_assert(sizeof(Entry) == 40);
++
++    template <typename Reader>
++    bool Read(u64 gen, u32 id, void* out, Reader read) {
++        // Keep the entire descriptor ID. Clear tags if the packed generation
++        // wraps, including when a worker slept through the epoch change.
++        const u64 epoch = gen >> 30;
++        if (epoch != generation_epoch) {
++            for (auto& entry : entries) entry.tag = 0;
++            generation_epoch = epoch;
++        }
++        const u64 match = (gen << 34) | (static_cast<u64>(id) << 2) | kValid;
++        auto& entry = entries[id & (Count - 1)];
++        if ((entry.tag & ~kReadable) != match) {
++            entry.tag = match | (read(id, entry.raw.data()) ? kReadable : 0);
++        }
++        if (!(entry.tag & kReadable)) return false;
++        std::memcpy(out, entry.raw.data(), entry.raw.size());
++        return true;
++    }
++
++    u64 generation_epoch = 0;
++    std::array<Entry, Count> entries;
+ };
+ 
+ bool DescriptorCacheEnabled() {
+@@ -524,17 +551,9 @@
+     constexpr size_t count = Texture ? 8192 : 4096;
+     // Speculative shader builders only use texture descriptors. Do not allocate or
+     // initialize sampler entries on any thread that never reads them.
+-    using Table = std::array<DescCacheEntry, count>;
+-    thread_local auto cache = std::make_unique<Table>();
++    thread_local auto cache = std::make_unique<DescCacheTable<count>>();
+     const u64 gen = g_desc_generation.load(std::memory_order_relaxed);
+-    DescCacheEntry& e = (*cache)[id & (count - 1)];
+-    if (e.gen != gen || e.id != id) {
+-        e.ok = read(id, e.raw.data());
+-        e.gen = gen;
+-        e.id = id;
+-    }
+-    if (e.ok) std::memcpy(out32, e.raw.data(), 32);
+-    return e.ok;
++    return cache->Read(gen, id, out32, read);
+ }
+ 
+ /// The render thread's vertex uploads, copied by helper threads while it goes on recording: Push queues a copy into the upload ring,
