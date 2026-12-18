@@ -1,0 +1,32 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -9292,6 +9292,7 @@
+         std::vector<VkWriteDescriptorSet> fixed;
+         u64 used = 0;
+         VkPipeline bound = VK_NULL_HANDLE;
++        DrawDynamicState motion_dynamic;
+         for (const ObjMvDraw& d : objmv_draws) {
+             if (d.depth != hook_depth) continue;
+             const u64 need = u64{d.prims} * 3;
+@@ -9316,6 +9317,7 @@
+             }
+             objmv_cur.emplace(d.key, ObjMvCapture{static_cast<u32>(used), d.prims, {d.world[3], d.world[7], d.world[11]}});
+             if (d.pipeline != bound) {
++                motion_dynamic.valid = 0;
+                 last_draw_pipeline = VK_NULL_HANDLE;
+                 vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d.pipeline);
+                 bound = d.pipeline;
+@@ -9347,9 +9349,9 @@
+             std::memcpy(push.data(), d.push_data.data(), kPushSize);
+             std::memcpy(push.data() + kPushSize, &op, sizeof(op));
+             WriteOtherPushConstants(d.layout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, static_cast<u32>(push.size()), push.data());
+-            vk.vkCmdSetViewport(cmd, 0, 1, &d.vp);
+-            vk.vkCmdSetScissor(cmd, 0, 1, &d.sc);
+-            vk.vkCmdSetDepthBias(cmd, d.bias[0], d.bias[1], d.bias[2]);
++            if (motion_dynamic.Viewport(d.vp)) vk.vkCmdSetViewport(cmd, 0, 1, &d.vp);
++            if (motion_dynamic.Scissor(d.sc)) vk.vkCmdSetScissor(cmd, 0, 1, &d.sc);
++            if (motion_dynamic.Bias(d.bias)) vk.vkCmdSetDepthBias(cmd, d.bias[0], d.bias[1], d.bias[2]);
+             if (d.vb_count) {
+                 BindDrawVertexBuffers(d.vb_count, objmv_vb.data() + d.vb_first, objmv_vb_off.data() + d.vb_first);
+             }
