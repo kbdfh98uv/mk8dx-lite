@@ -178,7 +178,7 @@ def resource_origin(path, pid):
 
 
 def compare_present(baseline, candidate, present_a, present_b, first_a, first_b, span, gap,
-                    *, texture_batch_ab=False):
+                    *, texture_batch_ab=False, max_sampler_p95_ms=None):
     if present_a.samefile(present_b):
         raise ValueError("baseline and candidate must be independent present files")
     completions_a, completions_b = [], []
@@ -195,7 +195,8 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
     start_b = stamp_b - origin_b
     if min(start_a, start_b) < 0:
         raise ValueError("start the resource sampler before the selected first frame")
-    result = compare(baseline, candidate, start_a, start_b, span, gap)
+    result = compare(baseline, candidate, start_a, start_b, span, gap,
+                     max_sampler_p95_ms=max_sampler_p95_ms)
     for label, origin, completions in (("baseline", origin_a, completions_a),
                                         ("candidate", origin_b, completions_b)):
         usage = result[label]
@@ -239,11 +240,14 @@ def summarize(path, start, span, max_gap):
     cpu = sum(last[k] - first[k] for k in ("cpu_user_ns", "cpu_kernel_ns"))
     faults = [r["page_faults_total"] for r in rows]
     wrapped = any(b < a for a, b in zip(faults, faults[1:]))
+    read_wall = sorted(r["read_wall_ns"] for r in rows)
+    p95 = read_wall[(95 * len(read_wall) + 99) // 100 - 1]
     stats = {
         "start_s": start / NS, "end_s": stop / NS,
         "samples": len(rows), "observed_span_s": dt / NS,
         "median_interval_s": median(gaps) / NS, "max_coverage_gap_s": maximum / NS,
-        "median_read_wall_ms": median(r["read_wall_ns"] for r in rows) / 1e6,
+        "median_read_wall_ms": median(read_wall) / 1e6,
+        "p95_read_wall_ms": p95 / 1e6,
         "median_read_cpu_ms": median(r["read_cpu_ns"] for r in rows) / 1e6,
         "cpu_sampled_elapsed_range_ns": [ticks[0], ticks[-1]],
         "cpu_sampled_ns": cpu,
@@ -257,11 +261,20 @@ def summarize(path, start, span, max_gap):
     return stats
 
 
-def compare(baseline, candidate, start_a, start_b, span, gap):
+def compare(baseline, candidate, start_a, start_b, span, gap, *, max_sampler_p95_ms=None):
+    if max_sampler_p95_ms is not None and (
+        not math.isfinite(max_sampler_p95_ms) or max_sampler_p95_ms <= 0
+    ):
+        raise ValueError("maximum sampler p95 must be positive and finite")
     if baseline.samefile(candidate):
         raise ValueError("baseline and candidate must be independent capture files")
     a = summarize(baseline, start_a, span, gap)
     b = summarize(candidate, start_b, span, gap)
+    if max_sampler_p95_ms is not None:
+        for label, stats in (("baseline", a), ("candidate", b)):
+            p95 = stats["p95_read_wall_ms"]
+            if p95 > max_sampler_p95_ms:
+                raise ValueError(f"{label} sampler p95 {p95:g} ms exceeds {max_sampler_p95_ms:g} ms")
     lo, hi = sorted((a["median_interval_s"], b["median_interval_s"]))
     if hi > 1.25 * lo:
         raise ValueError("capture cadences differ by more than 25%; use comparable sampling")
@@ -290,6 +303,8 @@ def main():
     p.add_argument("--candidate-start", type=seconds)
     p.add_argument("--duration", type=seconds, required=True)
     p.add_argument("--max-gap", type=seconds, default=750_000_000)
+    p.add_argument("--max-sampler-p95-ms", type=float,
+                   help="reject a pair if either run's in-window resource reads exceed this p95 wall cost")
     p.add_argument("--baseline-present", type=Path)
     p.add_argument("--candidate-present", type=Path)
     p.add_argument("--baseline-first-frame", type=int)
@@ -314,9 +329,11 @@ def main():
     try:
         if by_frame:
             result = compare_present(args.baseline, args.candidate, *frames, args.duration, args.max_gap,
-                                     texture_batch_ab=args.texture_batch_ab)
+                                     texture_batch_ab=args.texture_batch_ab,
+                                     max_sampler_p95_ms=args.max_sampler_p95_ms)
         else:
-            result = compare(args.baseline, args.candidate, *timing, args.duration, args.max_gap)
+            result = compare(args.baseline, args.candidate, *timing, args.duration, args.max_gap,
+                             max_sampler_p95_ms=args.max_sampler_p95_ms)
     except (OSError, ValueError) as exc:
         print(f"Comparison refused: {exc}", file=sys.stderr)
         return 1

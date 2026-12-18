@@ -114,6 +114,30 @@ class ResourcePairTests(unittest.TestCase):
             self.assertEqual(report[label]["engine_cpu_per_present"]["completed_intervals"], 0)
             self.assertIsNone(report[label]["engine_cpu_per_present"]["cpu_ms_per_completion"])
 
+    def test_sampler_tail_limit_on_elapsed_and_present_paths(self):
+        a, b = self.qpc_inputs()
+        rows = list(ab.capture_rows(self.b))
+        rows[3]["read_wall_ns"] = 900_000_000  # straddles candidate start, excluded
+        rows[4]["read_wall_ns"] = 9_000_000  # inside the same window as faster reads
+        self.write(self.b, rows)
+        args = (self.a, self.b, a, b, 40, 90, ab.NS, Q)
+        r = ab.compare_present(*args, max_sampler_p95_ms=9)
+        self.assertEqual(r["baseline"]["p95_read_wall_ms"], 4)
+        self.assertEqual(r["candidate"]["median_read_wall_ms"], 4)
+        self.assertEqual(r["candidate"]["p95_read_wall_ms"], 9)
+        with self.assertRaisesRegex(ValueError, "candidate sampler p95 9 ms exceeds 8 ms"):
+            ab.compare_present(*args, max_sampler_p95_ms=8)
+        cmd = [sys.executable, SCRIPT, self.a, self.b, "--baseline-start", ".25",
+               "--candidate-start", ".75", "--duration", "1", "--max-sampler-p95-ms"]
+        refused = subprocess.run([*cmd, "8"], capture_output=True, text=True)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("candidate sampler p95 9 ms exceeds 8 ms", refused.stderr)
+        for invalid in ("0", "nan", "inf", "-1"):
+            with self.subTest(invalid=invalid):
+                refused = subprocess.run([*cmd, invalid], capture_output=True, text=True)
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn("maximum sampler p95 must be positive and finite", refused.stderr)
+
     def test_qpc_requires_independent_launches_even_with_reused_pid(self):
         a, b = self.qpc_inputs()
         rows_a, rows_b = (list(ab.capture_rows(path)) for path in (self.a, self.b))

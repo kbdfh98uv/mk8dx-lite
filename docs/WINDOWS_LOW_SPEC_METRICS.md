@@ -66,7 +66,11 @@ baseline. The process-lifetime memory peak is deliberately not used as
 a segment peak. The tool rejects weak coverage, restarts/counter resets,
 the same file twice or substantially different sampling cadences, and
 drops samples whose read overlaps a selected boundary. A wrapped
-page-fault counter yields no fault-rate comparison.
+page-fault counter yields no fault-rate comparison. Both comparison modes
+report `p95_read_wall_ms` for samples fully inside each window. Optional
+`--max-sampler-p95-ms` rejects the pair when either run exceeds the chosen
+budget. This is the wall cost of reading resource counters, not the
+sampler's impact on game frame times, and excludes JSON writes.
 
 Compare several interleaved runs of the same build, machine and course.
 For the texture-preload test, change only `KARTRECOMP_NATIVE_TEX_BATCH_MIB`
@@ -94,7 +98,9 @@ percentiles for complete intervals. Re-record a trace if the clocks disagree. Ne
 engine captures derive both values from one QPC reading per present. The 5 ms
 tolerance remains for older logs.
 The timestamps align CPU and RAM with the chosen frames; they don't establish
-what caused a stall. Launch the engine separately for each run. The frame-anchored comparator
+what caused a stall. The CPU-per-presentation estimate uses only queue
+completions after the first and through the last CPU sample midpoint; it is
+null when that span contains no completion. Launch the engine separately for each run. The frame-anchored comparator
 rejects a changing creation time within either resource file and rejects
 the same PID plus creation time across both files, even with different
 filenames. Older captures without creation times remain readable, with
