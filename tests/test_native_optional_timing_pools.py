@@ -23,6 +23,7 @@ constexpr int VK_QUERY_RESULT_64_BIT=8;
 struct VkQueryPoolCreateInfo { int structure; int queryType=0; u32 queryCount=0; };
 struct Driver {
     bool fail=false;
+    u64 sample_mask=~u64{0};
     unsigned creates=0, resets=0, writes=0, reads=0;
     std::array<unsigned,2> next{};
     int vkCreateQueryPool(int, const VkQueryPoolCreateInfo* info, void*, VkQueryPool* pool) {
@@ -38,13 +39,14 @@ struct Driver {
     int vkGetQueryPoolResults(int,VkQueryPool pool,unsigned i,unsigned count,size_t n,
                               u64* out,size_t stride,int flags) {
         assert(pool==42 && next[i/2]==2 && count==2 && n==16 && stride==8 && flags==VK_QUERY_RESULT_64_BIT);
-        ++reads; out[0]=2; out[1]=12; return VK_SUCCESS;
+        ++reads; out[0]=sample_mask-4; out[1]=5; return VK_SUCCESS;
     }
 };
 struct Probe {
     Driver vk;
     int device=1, cmd=1;
     u32 timestamp_valid_bits=0, flight=0, dispatches=0, mv_ms_count=0;
+    u64 timestamp_mask=0;
     float timestamp_period=1;
     double mv_ms_sum=0;
     VkQueryPool mv_queries=0;
@@ -62,6 +64,7 @@ int main() {
     for (u32 bits:{0u,36u,64u}) for (float period:{0.0f,1.0f,std::numeric_limits<float>::quiet_NaN()})
     for (bool fail:{false,true}) {
         Probe p; p.timestamp_valid_bits=bits; p.timestamp_period=period; p.vk.fail=fail;
+        p.timestamp_mask=p.vk.sample_mask=bits ? ~u64{0}>>(64-bits) : 0;
         const bool supported=bits && period>0.0f, usable=supported && !fail;
         assert(p.CreateTimingPool(8)==(usable?42:0));
         p.mv_queries=p.CreateTimingPool(4);
@@ -74,6 +77,11 @@ int main() {
         assert(p.dispatches==frames);
         assert(p.vk.resets==(usable?frames:0) && p.vk.writes==(usable?frames*2:0));
         assert(p.vk.reads==(usable?frames:0));
+        assert(p.mv_ms_count==(usable?frames%600:0));
+        if (usable) {
+            const double expected=10*p.timestamp_period*1e-6*(frames%600);
+            assert(p.mv_ms_sum>expected-1e-9 && p.mv_ms_sum<expected+1e-9);
+        }
     }
     std::cout<<"294,912 synthetic motion passes: dispatch unaffected; no timing calls without a valid pool\n";
 }

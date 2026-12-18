@@ -21,6 +21,7 @@ struct Driver {
     std::array<unsigned,2> slots{};
     std::vector<unsigned> calls;
     size_t reads=0;
+    std::array<u64,4> sample{10,11,12,13};
     void vkCmdResetQueryPool(int, int pool, unsigned first, unsigned count) {
         assert(pool && count==4); slots[first/4]=0; calls.push_back(first+8);
     }
@@ -32,7 +33,7 @@ struct Driver {
                               size_t size,u64* out,size_t stride,int flags) {
         assert(pool && count==4 && size==32 && stride==8 && flags==VK_QUERY_RESULT_64_BIT);
         assert(slots[idx/4]==4); ++reads;
-        for(unsigned i=0;i<4;++i) out[i]=10+i;
+        for(unsigned i=0;i<4;++i) out[i]=sample[i];
         return VK_SUCCESS;
     }
 };
@@ -42,6 +43,7 @@ struct Renderer {
     bool hud_cmd=false,gpu_ts_upscale=false;
     unsigned flight=0;
     struct Flight { bool ts_pending=false; } flights[2];
+    u64 timestamp_mask=~u64{0};
     double timestamp_period=50,gpu_ms_sum[3]{};
     unsigned gpu_ms_count=0;
     /* COLLECT */
@@ -80,7 +82,25 @@ int main() {
         for(r.flight=0;r.flight<2;++r.flight) r.CollectGpuTiming();
         assert(r.vk.reads==complete);
     }
-    std::cout<<"65,536 synthetic frames: 3 -> 0 query commands without an upscale point; "
+    for (unsigned bits=36;bits<=64;++bits) {
+        const auto timestamp_valid_bits=bits;
+        u64 timestamp_mask=0;
+        /* MASK */
+        assert(timestamp_mask==(~u64{0}>>(64-bits)));
+        for (unsigned phase=0;phase<3;++phase) {
+            Renderer r;
+            r.timestamp_mask=timestamp_mask;
+            const u64 start=r.timestamp_mask-10*phase-5;
+            for (unsigned i=0;i<4;++i) r.vk.sample[i]=(start+10*i)&r.timestamp_mask;
+            r.vk.slots[0]=4;
+            r.flights[0].ts_pending=true;
+            r.CollectGpuTiming();
+            const double expected=10*(r.timestamp_period*1e-6);
+            assert(r.gpu_ms_count==1 && r.vk.reads==1);
+            for (const double ms:r.gpu_ms_sum) assert(ms==expected);
+        }
+    }
+    std::cout<<"87 wrapped frame samples, widths 36–64 bits; 65,536 synthetic frames: 3 -> 0 query commands without an upscale point; "
              <<"all completed samples retain reset, four writes, and one read\n";
 }
 """
@@ -103,7 +123,8 @@ def main():
     assert text.count("RunUpscalePoint(c);")==1
     assert text.rfind("if (hud_cmd && &c == hud_cmd && !post_phase)",0,text.index("RunUpscalePoint(c);"))>=0
     assert text.index("CollectGpuTiming();",text.index("        flight = next_flight;"))<text.index("BeginFrameScale(frame);")
-    out=MAIN
+    mask="timestamp_mask = "+section("timestamp_mask = ",";")+";"
+    out=MAIN.replace("/* MASK */",mask)
     for name,code in {"COLLECT":col,"START":start,"FIRST":first,"SECOND":second,"END":end}.items():
         out=out.replace("/* "+name+" */",code)
     flags=["-O1","-fsanitize=address,undefined","-fno-pie","-no-pie"] if args.sanitize else ["-O3"]
