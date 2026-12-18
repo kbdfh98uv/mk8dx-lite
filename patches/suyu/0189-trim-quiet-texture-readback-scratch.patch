@@ -1,0 +1,78 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3813,11 +3813,11 @@
+     // ReadGpuMemory writes the entire active prefix, zero-filling holes.
+     // No draw keeps a pointer past this read/copy, so growth need not retain
+     // old bytes or zero the new allocation before the read.
+-    struct IndexScratch {
++    template <size_t kTrimCapacity>
++    struct ReadbackScratch {
+         u8* ForOverwrite(size_t bytes) {
+             if (bytes > capacity) {
+-                // Draw count is capped at 4,000,000 with at most 4 bytes
+-                // per index, so bit_ceil is bounded by 16 MiB.
++                // Callers bound this to 16 MiB for indices and 4 MiB for textures.
+                 const size_t next_capacity = std::bit_ceil(bytes);
+                 data = std::make_unique_for_overwrite<u8[]>(next_capacity);
+                 capacity = next_capacity;
+@@ -3829,7 +3829,7 @@
+         void FinishFrame() {
+             // Leave normal allocations alone, and retain a large peak across
+             // nearby bursts. Only release after sustained quiet; rebuild the
+-            // scratch lazily on the next index read, not here.
++            // scratch lazily on the next read, not here.
+             if (capacity >= kTrimCapacity) {
+                 if (used_large_prefix) {
+                     quiet_frames = 0;
+@@ -3842,7 +3842,6 @@
+             used_large_prefix = false;
+         }
+ 
+-        static constexpr size_t kTrimCapacity = 4 * 1024 * 1024;
+         static constexpr size_t kQuietLimit = 256 * 1024;
+         static constexpr unsigned kQuietFrames = 120;
+         unsigned quiet_frames{};
+@@ -7196,14 +7195,7 @@
+             // The reader writes the full prefix (including zero-filling
+             // holes). Keep uninitialized scratch, not the previous contents.
+             const size_t check_bytes = cached->guest_size;
+-            if (check_bytes > tex_check_capacity) {
+-                // Bounded by the 4 MiB check limit above; never resize an
+-                // existing allocation or copy bytes from the previous check.
+-                const size_t next_capacity = std::bit_ceil(check_bytes);
+-                tex_check_scratch = std::make_unique_for_overwrite<u8[]>(next_capacity);
+-                tex_check_capacity = next_capacity;
+-            }
+-            auto* const now = tex_check_scratch.get();
++            auto* const now = tex_check_scratch.ForOverwrite(check_bytes);
+             Core::NvnHost::ReadGpuMemory(cached->gpu_address, now, check_bytes);
+             tex_check_bytes += check_bytes;
+             if (HashBytes(now, check_bytes) == cached->content_hash) {
+@@ -11983,6 +11975,7 @@
+         // Persist new pipelines now and then: runs often end without a clean shutdown.
+         MaybeSavePipelineCache(frames, pipelines.size());
+         index_scratch.FinishFrame();
++        tex_check_scratch.FinishFrame();
+         if (++frames % 300 == 0) {
+             if (Profile::enabled) {
+                 const auto ms = [this](Profile::Slot sl) { return prof.ns[sl] / 300.0 / 1e6; };
+@@ -12338,7 +12331,7 @@
+     Profile prof;
+     u64 upload_bytes = 0;
+     u32 slow_logs = 0;
+-    IndexScratch index_scratch;
++    ReadbackScratch<4 * 1024 * 1024> index_scratch;
+     std::condition_variable idle_cv;
+     std::thread thread;
+     // Render thread
+@@ -12864,8 +12857,7 @@
+     u64 textures_native = 0, textures_dummy = 0, ring_overflows = 0, unmapped_reads = 0;
+     u64 textures_refreshed = 0;
+     u64 tex_check_bytes = 0;             ///< guest bytes re-read for the texture check (log: per frame)
+-    std::unique_ptr<u8[]> tex_check_scratch;
+-    size_t tex_check_capacity = 0;
++    ReadbackScratch<1024 * 1024> tex_check_scratch;
+     u64 textures_uploaded = 0, textures_created = 0, textures_unsupported = 0, texture_view_mismatch = 0;
+ };
+ 
