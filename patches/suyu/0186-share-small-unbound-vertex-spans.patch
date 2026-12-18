@@ -1,0 +1,91 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3761,16 +3761,20 @@
+         return offset;
+     }
+ 
+-    // The zero-stride dummy vertex binding is read-only and all draws can
+-    // share one 64-byte allocation until this flight's ring is reset.
+-    std::optional<u64> ZeroVertexOffset() {
+-        if (!zero_vertex_offset) {
+-            const auto offset = Allocate(64, 16);
+-            if (!offset) return std::nullopt;
+-            std::memset(ring_ptr + *offset, 0, 64);
+-            zero_vertex_offset = offset;
++    // Dummy and unbound vertex inputs are read-only. Reuse a sufficiently
++    // large span in this flight, without changing any previously bound range.
++    // Leave large requests out of the memo; they keep their original path.
++    std::optional<u64> ZeroVertexOffset(u64 size = 64) {
++        const bool cache = size <= 4096;
++        if (cache && zero_vertex_size >= size) return zero_vertex_offset;
++        const auto offset = Allocate(size, 16);
++        if (!offset) return std::nullopt;
++        std::memset(ring_ptr + *offset, 0, size);
++        if (cache) {
++            zero_vertex_offset = *offset;
++            zero_vertex_size = size;
+         }
+-        return zero_vertex_offset;
++        return offset;
+     }
+ 
+     // Only immutable uniform data uses this span. The ring keeps earlier
+@@ -6339,10 +6343,12 @@
+             }
+             bytes = std::min<u64>(bytes, 64ull << 20);
+             std::optional<u64> off;
+-            if (vb.snapshot && current_frame && vb.snapshot - 1 + vb.size <= current_frame->snapshot.size()) {
++            if (!vb.address) {
++                off = ZeroVertexOffset(bytes);
++            } else if (vb.snapshot && current_frame && vb.snapshot - 1 + vb.size <= current_frame->snapshot.size()) {
+                 // KARTRECOMP_UBO_LATE_CHECK=1 also checks vertex buffer snapshots (see the uniform buffers below).
+                 static const bool late_check_vb = [] { const char* v = std::getenv("KARTRECOMP_UBO_LATE_CHECK"); return v && *v == '1'; }();
+-                if (late_check_vb && vb.address) {
++                if (late_check_vb) {
+                     const u64 n = std::min<u64>(bytes, vb.size);
+                     late_buf.resize(n);
+                     if (Core::NvnHost::ReadGpuMemory(vb.address, late_buf.data(), n)) {
+@@ -6359,7 +6365,7 @@
+                             LOG_INFO(Frontend, "vb late check: {} of {} vertex buffer uses changed after submit", late_vb_changed, late_vb_checked);
+                     }
+                 }
+-                if (ReadOnlyReuse() && vb.address) {
++                if (ReadOnlyReuse()) {
+                     off = UploadReadOnly(snapshot_uploads, vb.snapshot,
+                                          current_frame->snapshot.data() + (vb.snapshot - 1), bytes, vb.size, 16);
+                 } else {
+@@ -6375,14 +6381,11 @@
+                     }
+                 }
+             } else {
+-                off = vb.address ? UploadGpu(vb.address, bytes, 16, true) : Allocate(bytes, 16);
++                off = UploadGpu(vb.address, bytes, 16, true);
+             }
+             if (!off) {
+                 return false;
+             }
+-            if (!vb.address) {
+-                std::memset(ring_ptr + *off, 0, bytes);
+-            }
+             vb_buffers.push_back(ring);
+             vb_offsets.push_back(*off);
+         }
+@@ -11285,7 +11288,7 @@
+         DestroyRetired(); // what was replaced while the frame before the last was recorded: no frame on the GPU can use it
+         ResetFlightDescriptors();
+         ring_head = flight * (ring_size / kFlights);
+-        zero_vertex_offset.reset();
++        zero_vertex_size = 0;
+         zero_uniform_size = 0;
+         for (auto& upload : texture_handle_uploads) upload.size = 0;
+         ApplyOverlay();
+@@ -12446,7 +12449,7 @@
+     u64 ring_head = 0;
+     std::array<TextureHandleUpload, 6> texture_handle_uploads;
+     u64 zero_uniform_offset = 0, zero_uniform_size = 0; ///< reset with each flight
+-    std::optional<u64> zero_vertex_offset; ///< invalidated at every flight ring reset
++    u64 zero_vertex_offset = 0, zero_vertex_size = 0; ///< reset with each flight
+     bool jitter_enabled = false; ///< KARTRECOMP_JITTER
+     UpscalerHost upscaler;       ///< KARTRECOMP_UPSCALER or the overlay's choice (see upscaler.h)
+     // In-game overlay menu (F10 / L3+R3): model in overlay_menu.h, drawn after the final blit.
