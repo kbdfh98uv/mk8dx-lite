@@ -1,0 +1,60 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -7280,21 +7280,35 @@
+         return buffer;
+     }
+ 
++    // Keep ordinary recycling, but return unusually large CPU bookkeeping
++    // storage after 16 quiet frame transitions. The incoming generation
++    // stays intact until its normal Vulkan destruction point.
++    template <class T>
++    static void RotateRetired(std::vector<T>& previous, std::vector<T>& current, u8& quiet) {
++        constexpr size_t retain = (64u << 10) / sizeof(T);
++        const size_t count = std::max(previous.size(), current.size());
++        previous.clear();
++        if (std::max(previous.capacity(), current.capacity()) > retain && count <= retain / 4) {
++            if (quiet < 16) ++quiet;
++            if (quiet == 16 && previous.capacity() > retain) std::vector<T>{}.swap(previous);
++        } else {
++            quiet = 0;
++        }
++        previous.swap(current);
++    }
++
+     void DestroyRetired() {
+         for (auto& [buffer, memory] : staging_retired_prev) {
+             vk.vkDestroyBuffer(device, buffer, nullptr);
+             vk.vkFreeMemory(device, memory, nullptr);
+         }
+-        // Keep both generations' host bookkeeping capacity, not GPU resources.
+-        staging_retired_prev.clear();
+-        staging_retired_prev.swap(staging_retired);
++        RotateRetired(staging_retired_prev, staging_retired, staging_retired_quiet);
+         for (auto& t : retired_prev) {
+             t.ForEachView([&](VkImageView view) { vk.vkDestroyImageView(device, view, nullptr); });
+             vk.vkDestroyImage(device, t.image, nullptr);
+             vk.vkFreeMemory(device, t.memory, nullptr);
+         }
+-        retired_prev.clear();
+-        retired_prev.swap(retired);
++        RotateRetired(retired_prev, retired, retired_quiet);
+     }
+ 
+     SampledTexture UploadTexture(const Tegra::Texture::TICEntry& tic) {
+@@ -12294,6 +12308,7 @@
+     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
+     mutable KartRecomp::LowSpec::ShaderModuleReuse<VkShaderModule, u32> shader_module_reuse; // synchronized cache used by const BuildProgram
+     std::vector<std::pair<VkBuffer, VkDeviceMemory>> staging_retired, staging_retired_prev;
++    u8 staging_retired_quiet = 0;
+     size_t pipelines_saved = 0;
+     Profile prof;
+     u64 upload_bytes = 0;
+@@ -12811,6 +12826,7 @@
+     std::span<const u64> last_program_stages;
+     std::vector<u64> program_key_scratch;
+     std::vector<RetiredTexture> retired, retired_prev;
++    u8 retired_quiet = 0;
+     std::unordered_map<std::string, VkPipeline> pipelines;
+     bool rendering = false;
+     u32 render_width = 0, render_height = 0;
