@@ -85,6 +85,7 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
             raise ValueError(f"{path.name}: incompatible present CSV")
         start = prior = pid = None
         times = []
+        max_observed_gap_ns = 0
         first_counts = counts = None
         for r in reader:
             try:
@@ -114,6 +115,7 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
                     if abs(qpc_interval_ms - dt) > PRESENT_CLOCK_SKEW_MS:
                         raise ValueError(f"{path.name}: present interval disagrees with Windows QPC "
                                          f"at frame {frame}")
+                    max_observed_gap_ns = max(max_observed_gap_ns, min(stamp, end) - prior[1])
                 if stamp <= end:
                     if completions is not None:
                         completions.append(stamp)
@@ -130,6 +132,8 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
                         "first_frame": first_frame, "last_frame": last_frame, "intervals": len(times),
                         "median_ms": median(times),
                         "max_complete_interval_ms": ordered[-1],
+                        # QPC time without a completion, clipped to the comparison window.
+                        "max_observed_present_gap_ms": max_observed_gap_ns / 1e6,
                         # Do not dilute matched statistics with a frame that extends past the endpoint.
                         # Its overlap can still be a stall seen by the player before the endpoint.
                         "trailing_partial_interval": {
@@ -216,7 +220,8 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
             for key in ("median_ms", "p95_ms", "p99_ms")
         },
         "note": ("Native queue-present returns, not display scanout. Boundary intervals are separate "
-                 "from matched statistics. CPU per completion uses only the resource sample span; "
+                 "from matched statistics. Max observed gap includes any in-window part of the last gap. "
+                 "It does not identify the cause of a stall. CPU per completion uses only the resource sample span; "
                  "it is not per-frame instrumentation. Verify the same race marker in both runs."),
     }
     return result

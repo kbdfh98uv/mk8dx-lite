@@ -209,6 +209,7 @@ class ResourcePairTests(unittest.TestCase):
         frames = pair["present"]["baseline"]
         self.assertEqual(frames["last_frame"], last_frame)
         self.assertEqual(frames["p99_ms"], 55)
+        self.assertEqual(frames["max_observed_present_gap_ms"], (start + ab.NS - last) / 1e6)
         self.assertEqual(frames["max_complete_interval_ms"], 55)
         self.assertEqual(frames["trailing_partial_interval"], {
             "ending_frame": last_frame + 1, "recorded_interval_ms": 697,
@@ -245,6 +246,7 @@ class ResourcePairTests(unittest.TestCase):
         _, qpc_start, measured = ab.present_window(a, 40, ab.NS)
         self.assertEqual(qpc_start, start)
         self.assertEqual(measured["p99_ms"], 247)
+        self.assertEqual(measured["max_observed_present_gap_ms"], 250)
         self.assertEqual(measured["over_50_ms"]["intervals"], 1)
 
     def test_interval_starting_at_exact_cutoff_does_not_overlap(self):
@@ -252,6 +254,7 @@ class ResourcePairTests(unittest.TestCase):
         _, _, frames = ab.present_window(a, 40, 4 * 16_000_000)
         self.assertEqual(frames["last_frame"], 44)
         self.assertEqual(frames["intervals"], 4)
+        self.assertEqual(frames["max_observed_present_gap_ms"], 16)
         self.assertIsNone(frames["trailing_partial_interval"])
 
     def test_exact_cutoff_at_eof_counts_endpoint_and_its_texture_counters(self):
