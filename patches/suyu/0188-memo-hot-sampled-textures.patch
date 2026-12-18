@@ -1,0 +1,132 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -7130,6 +7130,32 @@
+         return ((frame + (key >> 7)) & (interval - 1)) == 0;
+     }
+ 
++    struct HotTextureCache {
++        struct Entry {
++            u64 key = 0;
++            SampledTexture* texture = nullptr;
++        };
++
++        Entry& Slot(u64 key) {
++            return entries[(key * 0x9e3779b97f4a7c15ULL) >> 59];
++        }
++
++        SampledTexture* Find(std::unordered_map<u64, SampledTexture>& textures, u64 key) {
++            auto& slot = Slot(key);
++            if (slot.texture && slot.key == key) return slot.texture;
++            const auto it = textures.find(key);
++            if (it == textures.end()) return nullptr;
++            slot = {key, &it->second};
++            return slot.texture;
++        }
++
++        void Remember(u64 key, SampledTexture* texture) { Slot(key) = {key, texture}; }
++        void Clear() { entries = {}; }
++        // Node addresses survive rehash and in-place refresh. The renderer
++        // clears these non-owning pointers before its periodic erase loop.
++        std::array<Entry, 32> entries{};
++    };
++
+     /// View of a guest texture for a sampler of the given type; uploads on first
+     /// use. Null when the texture cannot be uploaded yet (falls back to a stand-in).
+     VkImageView GetSampledView(u32 id, Shader::TextureType type) {
+@@ -7157,8 +7183,8 @@
+             }
+         };
+         const u64 key = TicKey(tic);
+-        auto it = sampled.find(key);
+-        if (it == sampled.end() && tic.Width() >= 2048 && FirstGraphicsDiagnostic(big_logged, key)) {
++        SampledTexture* cached = hot_sampled.Find(sampled, key);
++        if (!cached && tic.Width() >= 2048 && FirstGraphicsDiagnostic(big_logged, key)) {
+             const VideoCommon::ImageInfo info{tic};
+             KartRe::Log("big texture first use: id={:#x} gpu={:#x} tic {}x{} info {}x{}x{} type={} pf={} "
+                         "levels={} block_h={} shader type {}",
+@@ -7166,7 +7192,7 @@
+                         info.resources.layers, static_cast<int>(info.type), static_cast<int>(info.format),
+                         info.resources.levels, info.block.height, static_cast<int>(type));
+         }
+-        if (it == sampled.end() && defer_ok && IsDeferredTexture(key)) {
++        if (!cached && defer_ok && IsDeferredTexture(key)) {
+             // Part of a texture burst, created within a later frame's budget. The draw that wants it is skipped for now:
+             // a few frames of missing objects are far less jarring than white stand-in surfaces. Only draws into the main
+             // screen image qualify: off-screen passes (the game renders its reflection probe once, at the race start) must
+@@ -7174,24 +7200,22 @@
+             hit_deferred = true;
+             return VK_NULL_HANDLE;
+         }
+-        if (it == sampled.end()) {
++        if (!cached) {
+             SampledTexture tex = UploadTexture(tic);
+-            if (!tex.ok && tex.format == VK_FORMAT_UNDEFINED) {
+-                // Unsupported format: remember, so it is not retried every draw.
+-                it = sampled.emplace(key, std::move(tex)).first;
+-            } else if (!tex.ok) {
++            if (!tex.ok && tex.format != VK_FORMAT_UNDEFINED) {
+                 return VK_NULL_HANDLE; // ring full this frame: retry next frame
+-            } else {
+-                it = sampled.emplace(key, std::move(tex)).first;
+             }
++            // Unsupported formats are stored too, as before.
++            cached = &sampled.emplace(key, std::move(tex)).first->second;
++            hot_sampled.Remember(key, cached);
+         }
+         Profile::Scope ps_tex{prof, Profile::TexCheck};
+         // The size limit excludes large lightmaps; the remaining checks still run at their original cadence.
+-        if (TextureCheckDue(it->second, key, frames)) {
+-            it->second.checked_frame = frames;
++        if (TextureCheckDue(*cached, key, frames)) {
++            cached->checked_frame = frames;
+             // The reader writes the full prefix (including zero-filling
+             // holes). Keep uninitialized scratch, not the previous contents.
+-            const size_t check_bytes = it->second.guest_size;
++            const size_t check_bytes = cached->guest_size;
+             if (check_bytes > tex_check_capacity) {
+                 // Bounded by the 4 MiB check limit above; never resize an
+                 // existing allocation or copy bytes from the previous check.
+@@ -7200,20 +7224,20 @@
+                 tex_check_capacity = next_capacity;
+             }
+             auto* const now = tex_check_scratch.get();
+-            Core::NvnHost::ReadGpuMemory(it->second.gpu_address, now, check_bytes);
++            Core::NvnHost::ReadGpuMemory(cached->gpu_address, now, check_bytes);
+             tex_check_bytes += check_bytes;
+-            if (HashBytes(now, check_bytes) == it->second.content_hash) {
+-                ++it->second.unchanged;
++            if (HashBytes(now, check_bytes) == cached->content_hash) {
++                ++cached->unchanged;
+             } else {
+                 SampledTexture fresh = UploadTexture(tic);
+                 if (fresh.ok) {
+-                    RetireTexture(std::move(it->second));
+-                    it->second = std::move(fresh);
++                    RetireTexture(std::move(*cached));
++                    *cached = std::move(fresh);
+                     ++textures_refreshed;
+                 }
+             }
+         }
+-        SampledTexture& tex = it->second;
++        SampledTexture& tex = *cached;
+         tex.last_used = frames;
+         if (!tex.ok) {
+             log_fail("upload", key);
+@@ -11957,6 +11981,7 @@
+         // Textures unused for 20 s (another course, a menu left behind) are freed;
+         // they upload again if they come back.
+         if (frames % 600 == 300) {
++            hot_sampled.Clear();
+             u64 freed = 0, kept = 0;
+             for (auto it = sampled.begin(); it != sampled.end();) {
+                 if (frames - it->second.last_used > 1200) {
+@@ -12866,6 +12891,7 @@
+     bool dummies_cleared = false;
+     std::map<std::vector<u64>, ProgramEntry, ProgramStagesLess> programs;
+     std::unordered_map<u64, SampledTexture> sampled;
++    HotTextureCache hot_sampled;
+     ProgramEntry* last_program = nullptr; ///< GetProgram's last answer (see there)
+     u32 last_program_mask = 0;
+     std::span<const u64> last_program_stages;
