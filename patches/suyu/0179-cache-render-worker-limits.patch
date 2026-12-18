@@ -1,0 +1,59 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1333,6 +1333,22 @@
+     return n ? n : fallback;
+ }
+ 
++// These environment settings are launch options. Do not rediscover the
++// host CPU count and reparse them every time a frame queues worker jobs.
++static u32 PipelineWorkerCount() {
++    static const u32 count = BoundedMemorySetting(
++        std::getenv("KARTRECOMP_NATIVE_PIPELINE_WORKERS"),
++        std::clamp<u32>(std::thread::hardware_concurrency() / 2, 1, 8), 8);
++    return count;
++}
++
++static u32 TextureWorkerCount() {
++    static const u32 count = BoundedMemorySetting(
++        std::getenv("KARTRECOMP_NATIVE_TEXTURE_WORKERS"),
++        std::clamp<u32>(std::thread::hardware_concurrency(), 1, 16), 16);
++    return count;
++}
++
+ static bool FitsPredecodeBudget(u64 used, u64 incoming, u64 cap) {
+     return used <= cap && incoming <= cap - used;
+ }
+@@ -4546,9 +4562,7 @@
+         if (jobs.size() < 2) {
+             return; // one program: building it inline costs the same
+         }
+-        const u32 workers = BoundedMemorySetting(
+-            std::getenv("KARTRECOMP_NATIVE_PIPELINE_WORKERS"),
+-            std::clamp<u32>(std::thread::hardware_concurrency() / 2, 1, 8), 8);
++        const u32 workers = PipelineWorkerCount();
+         LowSpec::RunJobs(jobs.size(), workers, [&](size_t i) {
+             // Each job writes a different mapped value. No worker mutates the maps.
+             const auto [node, texture_table] = jobs[i];
+@@ -4742,9 +4756,7 @@
+         if (jobs.size() < 2) {
+             return serial_miss || !jobs.empty();
+         }
+-        const u32 count = BoundedMemorySetting(
+-            std::getenv("KARTRECOMP_NATIVE_PIPELINE_WORKERS"),
+-            std::clamp<u32>(std::thread::hardware_concurrency() / 2, 1, 8), 8);
++        const u32 count = PipelineWorkerCount();
+         LowSpec::RunJobs(jobs.size(), count, [&](size_t i) {
+             const Job& j = jobs[i];
+             // Each worker owns a different mapped value. The map is not
+@@ -4846,9 +4858,7 @@
+         }();
+         const auto start = std::chrono::steady_clock::now();
+         const auto elapsed_ms = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
+-        const u32 count = BoundedMemorySetting(
+-            std::getenv("KARTRECOMP_NATIVE_TEXTURE_WORKERS"),
+-            std::clamp<u32>(std::thread::hardware_concurrency(), 1, 16), 16);
++        const u32 count = TextureWorkerCount();
+         // Limit simultaneously retained decoded payloads on memory-constrained
+         // systems, without changing the decode/create order or original default.
+         static const u32 batch_limit = BoundedMemorySetting(
