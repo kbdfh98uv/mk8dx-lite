@@ -1,0 +1,60 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2720,6 +2720,19 @@
+         }
+     }
+ 
++    struct HotSamplerCache {
++        struct Entry {
++            u64 key = 0;
++            VkSampler sampler = VK_NULL_HANDLE;
++        };
++        // Device-owned samplers are stable; this bounded index is non-owning.
++        // Multiply before selecting high bits to also mix in the low flag bits.
++        Entry& Slot(u64 key) {
++            return entries[(key * 0x9e3779b97f4a7c15ULL) >> 60];
++        }
++        std::array<Entry, 16> entries{};
++    };
++
+     /// The game's sampler (TSC) for a texture handle (sampler ID in bits 20..31),
+     /// as a cached Vulkan sampler. Falls back to the default sampler when the
+     /// descriptor cannot be read.
+@@ -2749,7 +2762,12 @@
+         key ^= SceneLodKey(lod_steps);
+         const bool ultra = ultra_mode && material;
+         key ^= ultra ? 0x5851F42D4C957F2DULL : 0;
++        auto& hot = hot_game_samplers.Slot(key);
++        if (hot.sampler && hot.key == key) {
++            return hot.sampler;
++        }
+         if (const auto it = game_samplers.find(key); it != game_samplers.end()) {
++            hot = {key, it->second};
+             return it->second;
+         }
+         using namespace Tegra::Texture;
+@@ -2822,6 +2840,7 @@
+             out = depth_compare ? shadow_sampler : sampler;
+         } else {
+             game_samplers.emplace(key, out);
++            hot = {key, out};
+         }
+         return out;
+     }
+@@ -12122,6 +12141,7 @@
+             vk.vkDestroyImage(device, d->image, nullptr);
+             vk.vkFreeMemory(device, d->memory, nullptr);
+         }
++        hot_game_samplers = {};
+         for (auto& [k, smp] : game_samplers) vk.vkDestroySampler(device, smp, nullptr);
+         vk.vkDestroySampler(device, sampler, nullptr);
+         vk.vkDestroySampler(device, shadow_sampler, nullptr);
+@@ -12328,6 +12348,7 @@
+     std::set<u64> view_fail_logged;
+     std::set<std::string> rt_shapes_logged;
+     std::unordered_map<u64, VkSampler> game_samplers;
++    HotSamplerCache hot_game_samplers;
+     bool anisotropy_supported = false;
+     std::set<u64> big_logged;
+     std::set<u32> null_formats;
