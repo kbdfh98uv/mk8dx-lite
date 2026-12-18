@@ -1,0 +1,49 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3787,6 +3787,18 @@
+         return zero_vertex_offset;
+     }
+ 
++    // Only immutable uniform data uses this span. The ring keeps earlier
++    // spans live through the same flight even if a larger span is needed.
++    std::optional<u64> ZeroUniformOffset(u64 size) {
++        if (zero_uniform_size >= size) return zero_uniform_offset;
++        const auto offset = Allocate(size, ubo_align);
++        if (!offset) return std::nullopt;
++        std::memset(ring_ptr + *offset, 0, size);
++        zero_uniform_offset = *offset;
++        zero_uniform_size = size;
++        return offset;
++    }
++
+     // ReadGpuMemory writes the entire active prefix, zero-filling holes.
+     // No draw keeps a pointer past this read/copy, so growth need not retain
+     // old bytes or zero the new allocation before the read.
+@@ -6466,6 +6478,10 @@
+                     // Hardware cbuf 1 holds the compiler's literal constants, placed
+                     // after the code (see ConstantsAddress).
+                     off = UploadGpu(stage.constants, size, ubo_align);
++                } else if (size != 0 && slot != 2 && !(slot == 0 && nvn_stage < 5) &&
++                           stage.info.storage_buffers_descriptors.empty()) {
++                    // No generated bindings or storage-descriptor reads into this span.
++                    off = ZeroUniformOffset(size);
+                 } else {
+                     // cbuf 1 (driver constants) and unbound slots read as zero for now;
+                     // cbuf 2 holds texture handles, one 8-byte handle per NVN slot.
+@@ -11261,6 +11277,7 @@
+         ResetFlightDescriptors();
+         ring_head = flight * (ring_size / kFlights);
+         zero_vertex_offset.reset();
++        zero_uniform_size = 0;
+         ApplyOverlay();
+         UpdateJitter();
+         ScanTextureDescriptors();
+@@ -12442,6 +12459,7 @@
+     VkDeviceMemory ring_memory = VK_NULL_HANDLE;
+     u8* ring_ptr = nullptr;
+     u64 ring_head = 0;
++    u64 zero_uniform_offset = 0, zero_uniform_size = 0; ///< reset with each flight
+     std::optional<u64> zero_vertex_offset; ///< invalidated at every flight ring reset
+     bool jitter_enabled = false; ///< KARTRECOMP_JITTER
+     UpscalerHost upscaler;       ///< KARTRECOMP_UPSCALER or the overlay's choice (see upscaler.h)
