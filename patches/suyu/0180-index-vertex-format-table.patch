@@ -1,0 +1,110 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -264,53 +264,50 @@
+ }
+ 
+ /// Vertex attribute formats: the NVNformat order (R8 = 1 ... RGBA32I = 48).
+-VkFormat MapVertexFormat(u32 nvn) {
+-    static constexpr VkFormat table[] = {
+-        VK_FORMAT_UNDEFINED,
+-        VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM, VK_FORMAT_R8_UINT, VK_FORMAT_R8_SINT,
+-        VK_FORMAT_R16_SFLOAT, VK_FORMAT_R16_UNORM, VK_FORMAT_R16_SNORM, VK_FORMAT_R16_UINT,
+-        VK_FORMAT_R16_SINT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32_UINT, VK_FORMAT_R32_SINT,
+-        VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8_SINT,
+-        VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16_SNORM,
+-        VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16_SINT, VK_FORMAT_R32G32_SFLOAT,
+-        VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R8G8B8_UNORM,
+-        VK_FORMAT_R8G8B8_SNORM, VK_FORMAT_R8G8B8_UINT, VK_FORMAT_R8G8B8_SINT,
+-        VK_FORMAT_R16G16B16_SFLOAT, VK_FORMAT_R16G16B16_UNORM, VK_FORMAT_R16G16B16_SNORM,
+-        VK_FORMAT_R16G16B16_UINT, VK_FORMAT_R16G16B16_SINT, VK_FORMAT_R32G32B32_SFLOAT,
+-        VK_FORMAT_R32G32B32_UINT, VK_FORMAT_R32G32B32_SINT, VK_FORMAT_R8G8B8A8_UNORM,
+-        VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_SINT,
+-        VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_UNORM,
+-        VK_FORMAT_R16G16B16A16_SNORM, VK_FORMAT_R16G16B16A16_UINT, VK_FORMAT_R16G16B16A16_SINT,
+-        VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32B32A32_SINT,
+-    };
+-    if (nvn < std::size(table)) {
+-        return table[nvn];
+-    }
+-    // Integer-to-float ("UI2F"/"I2F") variants: NVN 81..104, the same component
+-    // order as above with unsigned/signed pairs; Vulkan's scaled formats.
+-    static constexpr VkFormat to_float[] = {
+-        VK_FORMAT_R8_USCALED, VK_FORMAT_R8_SSCALED, VK_FORMAT_R16_USCALED, VK_FORMAT_R16_SSCALED,
+-        VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, // R32 (no 32-bit scaled formats)
+-        VK_FORMAT_R8G8_USCALED, VK_FORMAT_R8G8_SSCALED, VK_FORMAT_R16G16_USCALED,
+-        VK_FORMAT_R16G16_SSCALED, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED,
+-        VK_FORMAT_R8G8B8_USCALED, VK_FORMAT_R8G8B8_SSCALED, VK_FORMAT_R16G16B16_USCALED,
+-        VK_FORMAT_R16G16B16_SSCALED, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED,
+-        VK_FORMAT_R8G8B8A8_USCALED, VK_FORMAT_R8G8B8A8_SSCALED, VK_FORMAT_R16G16B16A16_USCALED,
+-        VK_FORMAT_R16G16B16A16_SSCALED, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED,
+-    };
+-    switch (nvn) {
+-    case 61: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+-    case 62: return VK_FORMAT_A2B10G10R10_UINT_PACK32;
+-    case 105: return VK_FORMAT_A2B10G10R10_SNORM_PACK32;
+-    case 106: return VK_FORMAT_A2B10G10R10_SINT_PACK32;
+-    case 107: return VK_FORMAT_A2B10G10R10_USCALED_PACK32;
+-    case 108: return VK_FORMAT_A2B10G10R10_SSCALED_PACK32;
+-    default: break;
+-    }
+-    if (nvn >= 81 && nvn <= 104) {
+-        return to_float[nvn - 81];
+-    }
+-    return VK_FORMAT_UNDEFINED;
++VkFormat MapVertexFormat(u8 nvn) {
++    static constexpr auto formats = [] {
++        // The declaration carries exactly 8 bits. Unmapped IDs stay UNDEFINED.
++        std::array<VkFormat, 256> out{};
++        constexpr VkFormat ordinary[] = {
++            VK_FORMAT_UNDEFINED,
++            VK_FORMAT_R8_UNORM, VK_FORMAT_R8_SNORM, VK_FORMAT_R8_UINT, VK_FORMAT_R8_SINT,
++            VK_FORMAT_R16_SFLOAT, VK_FORMAT_R16_UNORM, VK_FORMAT_R16_SNORM, VK_FORMAT_R16_UINT,
++            VK_FORMAT_R16_SINT, VK_FORMAT_R32_SFLOAT, VK_FORMAT_R32_UINT, VK_FORMAT_R32_SINT,
++            VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SNORM, VK_FORMAT_R8G8_UINT, VK_FORMAT_R8G8_SINT,
++            VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16_UNORM, VK_FORMAT_R16G16_SNORM,
++            VK_FORMAT_R16G16_UINT, VK_FORMAT_R16G16_SINT, VK_FORMAT_R32G32_SFLOAT,
++            VK_FORMAT_R32G32_UINT, VK_FORMAT_R32G32_SINT, VK_FORMAT_R8G8B8_UNORM,
++            VK_FORMAT_R8G8B8_SNORM, VK_FORMAT_R8G8B8_UINT, VK_FORMAT_R8G8B8_SINT,
++            VK_FORMAT_R16G16B16_SFLOAT, VK_FORMAT_R16G16B16_UNORM, VK_FORMAT_R16G16B16_SNORM,
++            VK_FORMAT_R16G16B16_UINT, VK_FORMAT_R16G16B16_SINT, VK_FORMAT_R32G32B32_SFLOAT,
++            VK_FORMAT_R32G32B32_UINT, VK_FORMAT_R32G32B32_SINT, VK_FORMAT_R8G8B8A8_UNORM,
++            VK_FORMAT_R8G8B8A8_SNORM, VK_FORMAT_R8G8B8A8_UINT, VK_FORMAT_R8G8B8A8_SINT,
++            VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_UNORM,
++            VK_FORMAT_R16G16B16A16_SNORM, VK_FORMAT_R16G16B16A16_UINT, VK_FORMAT_R16G16B16A16_SINT,
++            VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32G32B32A32_SINT,
++        };
++        // NVN 81..104: integer-to-float formats (R32 has no scaled Vulkan equivalents).
++        constexpr VkFormat scaled[] = {
++            VK_FORMAT_R8_USCALED, VK_FORMAT_R8_SSCALED, VK_FORMAT_R16_USCALED, VK_FORMAT_R16_SSCALED,
++            VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED, // R32 (no 32-bit scaled formats)
++            VK_FORMAT_R8G8_USCALED, VK_FORMAT_R8G8_SSCALED, VK_FORMAT_R16G16_USCALED,
++            VK_FORMAT_R16G16_SSCALED, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED,
++            VK_FORMAT_R8G8B8_USCALED, VK_FORMAT_R8G8B8_SSCALED, VK_FORMAT_R16G16B16_USCALED,
++            VK_FORMAT_R16G16B16_SSCALED, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED,
++            VK_FORMAT_R8G8B8A8_USCALED, VK_FORMAT_R8G8B8A8_SSCALED, VK_FORMAT_R16G16B16A16_USCALED,
++            VK_FORMAT_R16G16B16A16_SSCALED, VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED,
++        };
++        std::copy_n(ordinary, std::size(ordinary), out.begin());
++        std::copy_n(scaled, std::size(scaled), out.begin() + 81);
++        out[61] = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
++        out[62] = VK_FORMAT_A2B10G10R10_UINT_PACK32;
++        out[105] = VK_FORMAT_A2B10G10R10_SNORM_PACK32;
++        out[106] = VK_FORMAT_A2B10G10R10_SINT_PACK32;
++        out[107] = VK_FORMAT_A2B10G10R10_USCALED_PACK32;
++        out[108] = VK_FORMAT_A2B10G10R10_SSCALED_PACK32;
++        return out;
++    }();
++    return formats[nvn];
+ }
+ 
+ std::optional<VkPrimitiveTopology> MapTopology(u32 mode) {
+@@ -4063,7 +4060,7 @@
+             const u32 offset = (word >> 7) & 0x3FFF;
+             // The format field is wider than 6 bits: packed normals use
+             // RGB10A2SN (105), which a 6-bit read turned into RGBA16F (41).
+-            const VkFormat format = MapVertexFormat((word >> 21) & 0xFF);
++            const VkFormat format = MapVertexFormat(static_cast<u8>(word >> 21));
+             if (format == VK_FORMAT_UNDEFINED || stream >= 16) {
+                 // The shader reads an input the game binds nothing to. Vulkan wants an attribute for every input: zeros.
+                 if (zero_binding < 0) {
