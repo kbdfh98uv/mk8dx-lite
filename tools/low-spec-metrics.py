@@ -1006,6 +1006,12 @@ def comparable_sampling(left, right):
     sleeps.discard(None)  # Existing captures did not record the sleep interval.
     if len(sleeps) > 1:
         raise ValueError('sampler sleep interval differs between runs; use the same --interval')
+    # Matching --interval does not guarantee matching observations: collector
+    # delays can make one side miss short residency peaks more often.
+    gaps = [run['sampling_cadence']['observed_median_gap_s'] for run in left + right]
+    lo, hi = min(gaps), max(gaps)
+    if hi > 1.25 * lo and not math.isclose(hi, 1.25 * lo, rel_tol=1e-9, abs_tol=1e-9):
+        raise ValueError('observed resource cadence differs by more than 25%; use comparable sampling')
     return dict(all_samples_matched=bool(known_boots) and all(boot['complete'] for boot in boots),
                 runs_with_complete_metadata=sum(boot['complete'] for boot in boots),
                 total_runs=len(boots))

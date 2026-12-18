@@ -669,6 +669,20 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(sample['host_swap']['zram_allocation_samples'], 3)
             self.assertEqual(sample['peak_swap_pss_kib'], 0)
 
+    def test_resource_comparison_rejects_unequal_observed_cadence_even_without_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = [self.resource_file(root / f'a{i}', 1000, times=[j * 4 for j in range(11)])
+                 for i in range(3)]
+            b = [self.resource_file(root / f'b{i}', 800, times=[j * 5 for j in range(9)])
+                 for i in range(3)]
+            # A 25% difference is accepted; a 50% difference is rejected.
+            result = metrics.compare_resources(a, b, 0, 40, 7)
+            self.assertEqual(result['metrics']['median_pss_kib']['screen'], 'improved')
+            slow = self.resource_file(root / 'slow', 800, times=[j * 6 for j in range(7)])
+            with self.assertRaisesRegex(ValueError, 'observed resource cadence differs'):
+                metrics.compare_resources(a, b[:2] + [slow], 0, 40, 7)
+
     def test_host_swap_change_rejects_window_or_comparison(self):
         with tempfile.TemporaryDirectory() as tmp:
             one = self.resource_file(Path(tmp) / 'one', 1000)
