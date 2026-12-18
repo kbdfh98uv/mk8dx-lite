@@ -1,0 +1,33 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1390,6 +1390,7 @@
+         u32 vertex_inputs = 0; ///< one bit per generic attribute read by VertexB
+         VkShaderModule module_xfb = VK_NULL_HANDLE; ///< kart-recomp: vertex stage with its position captured (object motion)
+         u32 code_size = 0;     ///< recorder only: size at +4 of the prefix, 0 when unknown
++        int nvn_stage = 0; ///< guest binding slot, fixed for the lifetime of this stage
+         std::string code_sha1; ///< recorder only: of [data + 0x30, data + 0x30 + code_size) as translated
+         size_t module_token = KartRecomp::LowSpec::ShaderModuleReuse<VkShaderModule, u32>::Uncached;
+     };
+@@ -5143,8 +5144,10 @@
+                 return entry;
+             }
+             entry.stages.push_back({t.stage, module, t.info, t.data, {}, ConstantsAddress(t.data)});
+-            if (t.stage == Shader::Stage::VertexB) {
+-                entry.stages.back().vertex_inputs = VertexInputMask(t.info.loads);
++            auto& stage = entry.stages.back();
++            stage.nvn_stage = NvnStage(stage.stage);
++            if (stage.stage == Shader::Stage::VertexB) {
++                stage.vertex_inputs = VertexInputMask(stage.info.loads);
+             }
+             entry.stages.back().module_token = module_token;
+             entry.stages.back().far_plane = t.far_plane;
+@@ -6322,7 +6325,7 @@
+         image_infos.reserve(prog->draw_image_elements);
+         for (const auto& d : prog->descriptors) {
+             const auto& stage = prog->stages[d.stage_index];
+-            const int nvn_stage = NvnStage(stage.stage);
++            const int nvn_stage = stage.nvn_stage;
+             VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+             w.dstBinding = static_cast<u32>(writes.size());
+             w.descriptorCount = d.count;
