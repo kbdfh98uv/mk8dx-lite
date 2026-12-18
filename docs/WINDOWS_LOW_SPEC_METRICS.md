@@ -64,7 +64,8 @@ private commit, sampled peak private commit, average CPU cores over the
 observed interval, and page faults per second. Deltas are candidate minus
 baseline. The process-lifetime memory peak is deliberately not used as
 a segment peak. The tool rejects weak coverage, restarts/counter resets,
-the same file twice or substantially different sampling cadences, and
+the same file twice or observed median sample intervals differing by more
+than 25%, and
 drops samples whose read overlaps a selected boundary. A wrapped
 page-fault counter yields no fault-rate comparison. Both comparison modes
 report `p95_read_wall_ms` for samples fully inside each window. Optional
@@ -94,7 +95,13 @@ selection. A missing end, skipped frame inside the selection, inconsistent
 clock, different PID, or weak resource coverage prevents the comparison. Each interval
 that overlaps the selection must agree with the elapsed QPC time within 5 ms.
 This includes a stall crossing the right edge; it remains separate from the
-percentiles for complete intervals. Re-record a trace if the clocks disagree. New
+percentiles for complete intervals. `max_observed_present_gap_ms` is the
+longest QPC gap inside the selected span, counting only the in-window portion
+of the last interval. If the next present arrives 500 ms after the last one but
+only 240 ms fall inside the window, the trailing gap contributes 240 ms. Use this
+to flag time without a present, not to infer swap, scanout or GPU stalls.
+`max_complete_interval_ms`, p95 and p99 still exclude the trailing partial
+interval. Re-record a trace if the clocks disagree. New
 engine captures derive both values from one QPC reading per present. The 5 ms
 tolerance remains for older logs.
 The timestamps align CPU and RAM with the chosen frames; they don't establish
