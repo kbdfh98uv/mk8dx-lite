@@ -113,13 +113,18 @@ def present_window(path, first_frame, span, *, texture_budget=None):
                     if abs(qpc_interval_ms - dt) > PRESENT_CLOCK_SKEW_MS:
                         raise ValueError(f"{path.name}: present interval disagrees with Windows QPC "
                                          f"at frame {frame}")
-                if stamp > end:
-                    overlap_ns = end - prior[1]
+                if stamp <= end:
+                    if texture_budget is not None:
+                        counts = texture_counters(path, r, texture_budget, counts)
+                    times.append(dt)
+                if stamp >= end:
+                    overlap_ns = end - prior[1] if stamp > end else 0
+                    last_frame = prior[0] if stamp > end else frame
                     if len(times) < 3:
                         raise ValueError(f"{path.name}: fewer than three complete present intervals")
                     ordered = sorted(times)
                     result = {
-                        "first_frame": first_frame, "last_frame": prior[0], "intervals": len(times),
+                        "first_frame": first_frame, "last_frame": last_frame, "intervals": len(times),
                         "median_ms": median(times),
                         "max_complete_interval_ms": ordered[-1],
                         # Do not dilute matched statistics with a frame that extends past the endpoint.
@@ -141,9 +146,6 @@ def present_window(path, first_frame, span, *, texture_budget=None):
                                                zip(TEXTURE_COUNTERS, first_counts, counts)},
                         }
                     return pid, start, result
-                if texture_budget is not None:
-                    counts = texture_counters(path, r, texture_budget, counts)
-                times.append(dt)
             prior = frame, stamp
     raise ValueError(f"{path.name}: selected start frame or end coverage is missing")
 

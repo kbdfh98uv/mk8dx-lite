@@ -190,6 +190,24 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(frames["intervals"], 4)
         self.assertIsNone(frames["trailing_partial_interval"])
 
+    def test_exact_cutoff_at_eof_counts_endpoint_and_its_texture_counters(self):
+        a, _ = self.qpc_inputs()
+        self.add_batch_columns(a, 32, 3)
+        lines = a.read_text(encoding="utf-8").splitlines(keepends=True)
+        a.write_text("".join(lines[:6]), encoding="utf-8")
+        span = 4 * 16_000_000
+        _, _, frames = ab.present_window(a, 40, span, texture_budget=32)
+        self.assertEqual(frames["last_frame"], 44)
+        self.assertEqual(frames["intervals"], 4)
+        self.assertEqual(frames["texture_batch"]["counter_deltas"]["texture_batch_splits"], 12)
+        self.assertIsNone(frames["trailing_partial_interval"])
+        with self.assertRaisesRegex(ValueError, "end coverage"):
+            ab.present_window(a, 40, span + 1, texture_budget=32)
+        _, _, frames = ab.present_window(a, 40, span - 1, texture_budget=32)
+        self.assertEqual(frames["intervals"], 3)
+        self.assertEqual(frames["trailing_partial_interval"]["ending_frame"], 44)
+        self.assertEqual(frames["texture_batch"]["counter_deltas"]["texture_batch_splits"], 9)
+
     def test_qpc_rejects_wrong_process_clock_and_shifted_timestamp(self):
         a, b = self.qpc_inputs()
         rows = list(ab.capture_rows(self.b))
