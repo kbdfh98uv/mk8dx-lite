@@ -1,0 +1,67 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -696,6 +696,30 @@
+     std::condition_variable cv, done_cv;
+ };
+ 
++// CPU-side job list only; the workers do not retain it after Run returns.
++template <typename Job>
++struct SubmitJobScratch {
++    std::vector<Job> jobs;
++
++    void ObserveSubmit() {
++        had_large_submit |= jobs.size() > 1024;
++    }
++
++    void EndFrame() {
++        if (jobs.capacity() <= 4096 || had_large_submit) {
++            quiet_frames = 0;
++        } else if (++quiet_frames == 120) {
++            std::vector<Job>{}.swap(jobs);
++            quiet_frames = 0;
++        }
++        had_large_submit = false;
++    }
++
++private:
++    u8 quiet_frames = 0;
++    bool had_large_submit = false;
++};
++
+ /// The submit's buffer copies (several MB a frame, on the game thread that submits, which the main thread then waits for) spread
+ /// over this thread and up to two helpers. Each job is a range of guest GPU memory into the snapshot buffer. KARTRECOMP_SNAP_THREADS=
+ /// <0..3> sets the helper count (0: copy on the submitting thread as before).
+@@ -2038,6 +2062,7 @@
+         // The same buffer bound by many draws is read once per submit: guest memory cannot change while this call runs,
+         // so every bind of that range shares one copy (and, downstream, one upload and one descriptor set).
+         snap_dedupe.Clear();
++        auto& snap_jobs = snap_job_scratch.jobs;
+         snap_jobs.clear();
+         for (const Command* c : commands) {
+             building.commands.push_back({c});
+@@ -2096,6 +2121,7 @@
+         const Profile::WallTimer t_snap;
+         // Totals reflect only jobs actually queued, not aliases or snapshot padding.
+         snap_pool.Run(snap_jobs, building.snapshot.data(), snap_bytes + vertex_bytes + texture_bytes);
++        snap_job_scratch.ObserveSubmit();
+         if (Profile::enabled) {
+             submit_snap_ns += t_snap.ElapsedNs();
+             submit_ns += t_submit.ElapsedNs();
+@@ -2152,6 +2178,7 @@
+     }
+ 
+     void Present(const TextureDesc& texture, u32) override {
++        snap_job_scratch.EndFrame();
+         g_last_present_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                                 std::memory_order_relaxed);
+         if (++presents_seen % 300 == 0 && Profile::enabled) {
+@@ -12855,7 +12882,7 @@
+     LowSpec::LastIndexUpload last_index_upload;
+     LowSpec::FrameUploadCache<UploadEntry> upload_cache; ///< this frame's uploads by guest range
+     LowSpec::SnapshotRanges snap_dedupe;     ///< Submit(): ranges already copied by this submit
+-    std::vector<SnapshotCopyPool::Job> snap_jobs;     ///< Submit(): copies queued for the end of the submit
++    SubmitJobScratch<SnapshotCopyPool::Job> snap_job_scratch; ///< Producer only
+     SnapshotCopyPool snap_pool;
+     StreamCopyPool upload_stream; ///< render thread: deferred vertex uploads (UploadGpu defer), finished by FlushUploads
+     u64 upload_cache_hits = 0;
