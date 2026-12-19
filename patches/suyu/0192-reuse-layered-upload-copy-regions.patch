@@ -1,0 +1,63 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -7998,10 +7998,9 @@
+             EndRendering();
+         }
+         Barrier(tex.image, all, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+-        // Most textures fit in the inline table. Keep the original heap
+-        // path for larger layered textures and never drop a copy region.
+         std::array<VkBufferImageCopy, 16> inline_regions;
+-        std::vector<VkBufferImageCopy> overflow_regions;
++        std::unique_ptr<VkBufferImageCopy[]> large_regions;
++        auto* const regions = texture_upload_regions.Select(copies.size(), inline_regions, large_regions);
+         const auto pack = [&](const auto& c, VkBufferImageCopy& r) {
+             r.bufferOffset = src_offset + c.buffer_offset;
+             r.bufferRowLength = c.buffer_row_length;
+@@ -8012,19 +8011,8 @@
+             r.imageOffset = {c.image_offset.x, c.image_offset.y, c.image_offset.z};
+             r.imageExtent = {c.image_extent.width, c.image_extent.height, c.image_extent.depth};
+         };
+-        const VkBufferImageCopy* regions = inline_regions.data();
+-        if (copies.size() <= inline_regions.size()) {
+-            size_t i = 0;
+-            for (const auto& c : copies) pack(c, inline_regions[i++]);
+-        } else {
+-            overflow_regions.reserve(copies.size());
+-            for (const auto& c : copies) {
+-                VkBufferImageCopy r{};
+-                pack(c, r);
+-                overflow_regions.push_back(r);
+-            }
+-            regions = overflow_regions.data();
+-        }
++        size_t i = 0;
++        for (const auto& c : copies) pack(c, regions[i++]);
+         vk.vkCmdCopyBufferToImage(cmd, src_buffer, tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                   static_cast<u32>(copies.size()), regions);
+         Barrier(tex.image, all, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+@@ -12933,6 +12921,24 @@
+     u64 textures_native = 0, textures_dummy = 0, ring_overflows = 0, unmapped_reads = 0;
+     u64 textures_refreshed = 0;
+     u64 tex_check_bytes = 0;             ///< guest bytes re-read for the texture check (log: per frame)
++    // vkCmdCopyBufferToImage consumes region metadata while recording. Keep a
++    // bounded render-thread scratch for layered uploads; unusual peaks stay local.
++    struct TextureUploadRegions {
++        using Region = VkBufferImageCopy;
++        static constexpr size_t kRetained = 64;
++        std::unique_ptr<Region[]> medium;
++
++        Region* Select(size_t count, std::span<Region> local, std::unique_ptr<Region[]>& large) {
++            if (count <= local.size()) return local.data();
++            if (count <= kRetained) {
++                if (!medium) medium = std::make_unique_for_overwrite<Region[]>(kRetained);
++                return medium.get();
++            }
++            large = std::make_unique_for_overwrite<Region[]>(count);
++            return large.get();
++        }
++    };
++    TextureUploadRegions texture_upload_regions;
+     ReadbackScratch<1024 * 1024> tex_check_scratch;
+     u64 textures_uploaded = 0, textures_created = 0, textures_unsupported = 0, texture_view_mismatch = 0;
+ };
