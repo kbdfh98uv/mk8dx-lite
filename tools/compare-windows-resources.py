@@ -90,6 +90,8 @@ def texture_counters(path, row, budget, previous):
         raise ValueError(f"{path.name}: expected texture budget {budget} MiB, got {actual}")
     if any(v < 0 for v in values) or (previous is not None and any(a > b for a, b in zip(previous, values))):
         raise ValueError(f"{path.name}: texture counters are negative or restarted")
+    if budget == 0 and any(values[:2]):
+        raise ValueError(f"{path.name}: batch splits and oversized requests must be zero with budget off")
     return values
 
 
@@ -144,11 +146,15 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
                                                            observed_slow_run_ns)
                     else:
                         observed_slow_run_ns = 0
+                if texture_budget is not None:
+                    # Verify the first marker beyond the cutoff too: it is
+                    # evidence for the trailing stall, but not a counter sample.
+                    next_counts = texture_counters(path, r, texture_budget, counts)
+                    if stamp <= end:
+                        counts = next_counts
                 if stamp <= end:
                     if completions is not None:
                         completions.append(stamp)
-                    if texture_budget is not None:
-                        counts = texture_counters(path, r, texture_budget, counts)
                     times.append(qpc_interval_ms)
                 if stamp >= end:
                     overlap_ns = end - prior[1] if stamp > end else 0

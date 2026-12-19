@@ -394,7 +394,8 @@ class ResourcePairTests(unittest.TestCase):
         rows = path.read_text().splitlines()
         data = [rows[0] + ",texture_batch_mib," + ",".join(ab.TEXTURE_COUNTERS)]
         for i, line in enumerate(rows[1:]):
-            data.append(line + f",{budget},{100+i*step},{10+i},50,{443+i*2}")
+            splits, oversized = (100+i*step, 10+i) if budget else (0, 0)
+            data.append(line + f",{budget},{splits},{oversized},50,{443+i*2}")
         path.write_text("\n".join(data) + "\n", encoding="utf-8")
 
     def test_texture_ab_reports_deltas_only_inside_the_frame_window(self):
@@ -428,6 +429,36 @@ class ResourcePairTests(unittest.TestCase):
         a.write_text("\n".join(rows) + "\n")
         with self.assertRaisesRegex(ValueError, "negative or restarted"):
             ab.present_window(a, 40, ab.NS, texture_budget=32)
+
+    def test_texture_ab_validates_disabled_and_closing_markers(self):
+        a, b = self.qpc_inputs()
+        span = 4 * 16_000_000 - 1
+        self.add_batch_columns(a, 0, 0)
+        lines = a.read_text().splitlines()
+        for index in (-4, -3):
+            with self.subTest(counter=index):
+                modified = lines.copy()
+                for line_index in range(1, len(modified)):
+                    row = modified[line_index].split(",")
+                    row[index] = "1"
+                    modified[line_index] = ",".join(row)
+                a.write_text("\n".join(modified) + "\n")
+                with self.assertRaisesRegex(ValueError, "must be zero"):
+                    ab.present_window(a, 40, span, texture_budget=0)
+
+        self.add_batch_columns(b, 32, 3)
+        span = 4 * 22_000_000 - 1
+        lines = b.read_text().splitlines()
+        for index, value, reason in ((-5, "0", "expected texture budget"),
+                                     (-4, "0", "negative or restarted")):
+            with self.subTest(reason=reason):
+                modified = lines.copy()
+                row = modified[5].split(",")
+                row[index] = value
+                modified[5] = ",".join(row)
+                b.write_text("\n".join(modified) + "\n")
+                with self.assertRaisesRegex(ValueError, reason):
+                    ab.present_window(b, 90, span, texture_budget=32)
 
     def test_slow_streaks_measure_count_and_wall_time_separately(self):
         times = [33.0, 35, 70, 20, 50, 55, 110, 30, 33.333333, 33.333334]

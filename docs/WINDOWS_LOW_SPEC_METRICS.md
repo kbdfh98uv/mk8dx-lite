@@ -132,7 +132,10 @@ a live test.
 Add `--texture-batch-ab` to the frame-anchored command for the unset vs
 32 MiB comparison. It verifies 0 and 32 in the CSVs in that order and
 includes in-window changes in batch splits, oversized requests, deferred
-bursts and skipped draws. Unchanged counters do not prove that prefetch was
+bursts and skipped draws. With a 0 MiB budget, batch splits and oversized
+requests must stay zero. The first marker beyond the cutoff must still
+have the expected budget and continuous counters, but its counter deltas
+are not added to the measured window. Unchanged counters do not prove that prefetch was
 disabled or that textures appeared at the same time; check preload settings
 and visual timing separately. The frame report also counts intervals longer
 than the 30 Hz frame budget and longer than 50 ms, with the longest consecutive
