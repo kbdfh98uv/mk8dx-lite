@@ -377,7 +377,6 @@ def present_stats(path, first, last, *, clock=False, inside_markers=False, clock
             interval_ms = None
             if not inside_markers or frame != first:
                 interval_ms = float(row['interval_ms'])
-                values.append(interval_ms)
             if tracks_texture_batch:
                 batch = present_counter(row, 'texture_batch_mib', path)
                 if not 0 <= batch <= 512:
@@ -397,7 +396,7 @@ def present_stats(path, first, last, *, clock=False, inside_markers=False, clock
                     if value < previous:
                         raise ValueError(f'{path}: {key} reset during the selected range')
                     counters[key] = (start, value)
-            if clock or clock_stamps is not None:
+            if clock or inside_markers or clock_stamps is not None:
                 stamp = int(row.get('monotonic_ns') or '0')
                 frame_pid = int(row.get('pid') or '0')
                 if stamp <= 0 or frame_pid <= 0:
@@ -408,12 +407,18 @@ def present_stats(path, first, last, *, clock=False, inside_markers=False, clock
                     raise ValueError('present timestamp reset or process changed')
                 elif interval_ms is not None:
                     clock_interval_ms = (stamp - monotonic_last) / 1_000_000
+                    if not math.isfinite(interval_ms) or interval_ms <= 0:
+                        raise ValueError('frame durations must be positive finite milliseconds')
                     if abs(clock_interval_ms - interval_ms) > PRESENT_CLOCK_SKEW_MS:
                         raise ValueError(f'{path}: present interval disagrees with Linux monotonic clock '
                                          f'at frame {frame}')
+                    if inside_markers:
+                        interval_ms = clock_interval_ms
                 monotonic_last = stamp
                 if clock_stamps is not None:
                     clock_stamps.append(stamp)
+            if interval_ms is not None:
+                values.append(interval_ms)
             used = int(row['ring_used_bytes'])
             cap = int(row['ring_capacity_bytes'])
             overflow = int(row['ring_overflows'])

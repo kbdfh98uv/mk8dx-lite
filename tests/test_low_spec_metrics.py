@@ -915,7 +915,38 @@ class MetricsTests(unittest.TestCase):
             fields[1] = '25'
             rows[2] = ','.join(fields)
             present.write_text('\n'.join(rows) + '\n')
-            self.assertEqual(metrics.timeline(present, resources, 10, 210, .75)['present']['worst_ms'], 25)
+            self.assertEqual(metrics.timeline(present, resources, 10, 210, .75)['present']['worst_ms'], 20)
+
+    def test_timeline_pacing_uses_marker_differences_not_legacy_csv_skew(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present, resources = self.matched_capture(Path(tmp), 0, fast=False)
+            rows = present.read_text().splitlines()
+            markers = ((35, 31), (31, 35), (33, 37))
+            cumulative_shift = 0
+            for offset in range(2, len(rows)):
+                fields = rows[offset].split(',')
+                if offset - 2 < len(markers):
+                    reported, actual = markers[offset - 2]
+                    fields[1] = str(reported)
+                    cumulative_shift += (actual - 20) * 1_000_000
+                fields[5] = str(int(fields[5]) + cumulative_shift)
+                rows[offset] = ','.join(fields)
+            present.write_text('\n'.join(rows) + '\n')
+            paired = metrics.timeline(present, resources, 10, 210, .75)['present']
+            standalone = metrics.present_stats(present, 10, 210)
+            self.assertEqual((paired['worst_ms'], standalone['worst_ms']), (37, 35))
+            budget = paired['frame_budget_streaks']['30fps']
+            self.assertEqual((budget['over_budget'], budget['longest_streak'],
+                              budget['longest_slow_span_ms']), (2, 2, 72))
+            self.assertEqual(standalone['frame_budget_streaks']['30fps']['over_budget'], 1)
+
+            for invalid in ('nan', 'inf', '0', '-1'):
+                with self.subTest(invalid=invalid):
+                    fields = rows[2].split(',')
+                    fields[1] = invalid
+                    present.write_text('\n'.join(rows[:2] + [','.join(fields)] + rows[3:]) + '\n')
+                    with self.assertRaisesRegex(ValueError, 'positive finite milliseconds'):
+                        metrics.timeline(present, resources, 10, 210, .75)
 
     def test_compare_timeline_cli_accepts_independent_replay_marker_ranges(self):
         with tempfile.TemporaryDirectory() as tmp:
