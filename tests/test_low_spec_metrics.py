@@ -1390,6 +1390,42 @@ class MetricsTests(unittest.TestCase):
                 completed_intervals=0, sampled_cpu_ms=400, sampled_window_share=.4,
                 cpu_ms_per_completion=None))
 
+    def test_invalid_present_headers_and_record_width(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.present_file(Path(tmp), [(10, 20, 0, 1024, 0),
+                                                 (11, 20, 0, 1024, 0)])
+            header, *rows = path.read_text().splitlines()
+            for column, value in (('ring_overflows', '0'), ('interval_ms', '20'), ('', '0')):
+                with self.subTest(column=column):
+                    path.write_text('\n'.join([header + ',' + column] +
+                                              [row + ',' + value for row in rows]) + '\n')
+                    with self.assertRaisesRegex(ValueError, 'duplicate or empty present column'):
+                        metrics.present_stats(path, 10, 11)
+            for tail in ('', ',,extra'):
+                with self.subTest(tail=tail):
+                    path.write_text(f'{header},optional\n{rows[0]},\n{rows[1]}{tail}\n')
+                    with self.assertRaisesRegex(ValueError, 'wrong number of fields'):
+                        metrics.present_stats(path, 10, 11)
+            path.write_text(f'{header},optional\n{rows[0]},\n{rows[1]},\n')
+            self.assertEqual(metrics.present_stats(path, 10, 11)['frames'], 2)
+
+    def test_duplicate_resource_fields_at_top_level_and_in_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.resource_file(Path(tmp) / 'resources.jsonl', 3000)
+            original = path.read_text()
+            for key in ('elapsed_s', 'engine_cpu.pid'):
+                with self.subTest(key=key):
+                    rows = original.splitlines()
+                    if key == 'elapsed_s':
+                        rows[0] = rows[0].replace('{', '{"elapsed_s":-1,', 1)
+                    else:
+                        rows[0] = rows[0][:-1] + ',"engine_cpu":{"pid":99,"pid":76}}'
+                    path.write_text('\n'.join(rows) + '\n')
+                    with self.assertRaisesRegex(ValueError, 'duplicate resource field'):
+                        metrics.resource_stats(path, 0, 5, 1.1)
+            path.write_text(original)
+            metrics.resource_stats(path, 0, 5, 1.1)
+
     def test_present_range(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = self.present_file(Path(tmp), [(5, 8, 10, 100, 1), (6, 16, 40, 100, 2),

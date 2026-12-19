@@ -356,6 +356,8 @@ def present_stats(path, first, last, *, clock=False, inside_markers=False, clock
     with path.open(newline='') as f:
         reader = csv.DictReader(f)
         columns = reader.fieldnames or ()
+        if len(set(columns)) != len(columns) or '' in columns:
+            raise ValueError(f'{path}: duplicate or empty present column')
         tracks_texture_batch = 'texture_batch_mib' in columns
         batch_counters = ('texture_batch_splits', 'texture_batch_oversized')
         deferral_counters = ('texture_prefetch_deferred_bursts', 'texture_deferred_skipped_draws')
@@ -366,6 +368,8 @@ def present_stats(path, first, last, *, clock=False, inside_markers=False, clock
         if any(key in counters for key in batch_counters) and not tracks_texture_batch:
             raise ValueError(f'{path}: texture batch counters require texture_batch_mib')
         for row in reader:
+            if None in row or None in row.values():
+                raise ValueError(f'{path}: wrong number of fields in present row {reader.line_num}')
             frame = int(row['frame'])
             if frame < first:
                 continue
@@ -634,6 +638,15 @@ def host_swap_reading(devices):
     return tuple(sorted(config)), total
 
 
+def unique_telemetry_fields(fields):
+    row = {}
+    for name, value in fields:
+        if name in row:
+            raise ValueError(f'duplicate resource field: {name}')
+        row[name] = value
+    return row
+
+
 def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, drm=None, drm_engine=None, session_out=None):
     """Summarize complete resource samples within a matched capture window."""
     if not all(map(math.isfinite, (start, end, max_gap))) or not (0 <= start < end and max_gap > 0):
@@ -676,7 +689,7 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     with path.open() as stream:
         for line_number, line in enumerate(stream, 1):
             try:
-                row = json.loads(line)
+                row = json.loads(line, object_pairs_hook=unique_telemetry_fields)
                 if frame_clock is None:
                     t = row['elapsed_s']
                     if type(t) not in (int, float) or not math.isfinite(t) or t < 0:
