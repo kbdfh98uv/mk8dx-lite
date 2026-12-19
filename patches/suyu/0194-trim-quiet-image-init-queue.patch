@@ -1,0 +1,44 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3698,6 +3698,8 @@
+     void QueueImageInit(Image& img) {
+         pending_init.push_back(&img);
+         img.pending_init_slot = pending_init.size();
++        // The trim hook also runs on this frame, before 120 quieter ones.
++        if (img.pending_init_slot == 1025) pending_init_trim_countdown = 121;
+     }
+ 
+     bool NeedsImageInit(const Image* img) const {
+@@ -3715,6 +3717,15 @@
+         while (!pending_init.empty() && !pending_init.back()) pending_init.pop_back();
+     }
+ 
++    void TrimPendingImageInit() {
++        // After a large burst, retire only empty CPU pointer storage. Never
++        // move queued images or disturb their one-based slot indices.
++        if (!pending_init.empty() || pending_init.capacity() <= 4096) return;
++        if (pending_init_trim_countdown && --pending_init_trim_countdown == 0) {
++            std::vector<Image*>{}.swap(pending_init);
++        }
++    }
++
+     // These are independent newly allocated images, not transitions of live
+     // attachments. Preserve every original range and dependency mask.
+     void FlushPendingImages() {
+@@ -11767,6 +11778,7 @@
+         }
+         Barrier(target, color_range, target_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+         FlushPendingImages();
++        TrimPendingImageInit();
+         // KARTRECOMP_NATIVE_SHOTS=N: the presented image every N frames, as
+         // native_dump/shots/shot_<frame>.ppm (960x540), e.g. to follow a TAS run.
+         static const u64 shots_every = [] {
+@@ -12429,6 +12441,7 @@
+     bool resize_pending = false;
+     std::map<ImageKey, Image> images;
+     std::vector<Image*> pending_init;
++    u8 pending_init_trim_countdown = 0;
+     std::vector<Image*> drawn_targets;
+     bool track_drawn_targets = false;
+     std::map<std::string, u64> frame_draws;
