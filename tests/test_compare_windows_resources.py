@@ -58,6 +58,48 @@ class ResourcePairTests(unittest.TestCase):
             present.write_text("\n".join(csv) + "\n", encoding="utf-8")
         return present_a, present_b
 
+    def test_reject_duplicate_resource_fields_in_either_capture(self):
+        self.qpc_inputs()
+        for path in (self.a, self.b):
+            original = path.read_text()
+            for field in ("elapsed_ns", "working_set_bytes", "pid", "read_wall_ns"):
+                with self.subTest(path=path.name, field=field):
+                    path.write_text(original.replace("{", f'{{"{field}":0,', 1))
+                    with self.assertRaisesRegex(ValueError, f"duplicate resource field: {field}"):
+                        ab.compare(self.a, self.b, Q, 3 * Q, ab.NS, ab.NS // 2)
+            path.write_text(original)
+
+    def test_reject_ambiguous_present_columns_and_ragged_rows(self):
+        a, _ = self.qpc_inputs()
+        rows = a.read_text().splitlines()
+        for header in ("pid", "interval_ms", "texture_batch_mib", ""):
+            with self.subTest(header=header):
+                # The final pid and interval match the original; malformed
+                # duplicates must fail rather than silently overriding them.
+                with_duplicate = [rows[0] + "," + header] + [
+                    row + "," + (row.split(",")[rows[0].split(",").index(header)]
+                                 if header in rows[0].split(",") else "0")
+                    for row in rows[1:]
+                ]
+                if header == "texture_batch_mib":
+                    with_duplicate = [with_duplicate[0] + "," + header] + [
+                        row + ",0" for row in with_duplicate[1:]
+                    ]
+                a.write_text("\n".join(with_duplicate) + "\n")
+                with self.assertRaisesRegex(ValueError, "duplicate or empty present column"):
+                    ab.present_window(a, 40, ab.NS)
+        for malformed in ("extra", "short"):
+            with self.subTest(malformed=malformed):
+                # An optional field must still occupy its own column, even
+                # when unused by the comparator.
+                modified = [rows[0] + ",optional"] + [row + ",x" for row in rows[1:]]
+                modified[2] = modified[2] + ",unexpected" if malformed == "extra" else rows[2]
+                a.write_text("\n".join(modified) + "\n")
+                with self.assertRaisesRegex(ValueError, "wrong number of fields"):
+                    ab.present_window(a, 40, ab.NS)
+        a.write_text("\n".join([rows[0] + ",optional"] + [row + "," for row in rows[1:]]) + "\n")
+        self.assertGreater(ab.present_window(a, 40, ab.NS)[2]["intervals"], 3)
+
     def test_qpc_cli_aligns_different_origins_and_excludes_first_interval(self):
         a, b = self.qpc_inputs()
         run = subprocess.run([sys.executable, SCRIPT, self.a, self.b,

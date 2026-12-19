@@ -33,12 +33,21 @@ def process_identity(row):
     return pid, birth
 
 
+def unique_resource_fields(fields):
+    row = {}
+    for name, value in fields:
+        if name in row:
+            raise ValueError(f"duplicate resource field: {name}")
+        row[name] = value
+    return row
+
+
 def capture_rows(path):
     previous = previous_identity = None
     with path.open(encoding="utf-8") as file:
         for i, line in enumerate(file, 1):
             try:
-                row = json.loads(line)
+                row = json.loads(line, object_pairs_hook=unique_resource_fields)
                 if not isinstance(row, dict) or row.get("schema") != "windows-process-resources-v1":
                     raise ValueError("expected Windows process-resource schema")
                 if any(type(row.get(k)) is not int or row[k] < 0 for k in KEYS):
@@ -117,7 +126,10 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
     """Use intervals with both endpoints inside the QPC window."""
     with path.open(encoding="utf-8", newline="") as file:
         reader = csv.DictReader(file)
-        columns = set(reader.fieldnames or ())
+        fieldnames = reader.fieldnames or ()
+        columns = set(fieldnames)
+        if len(columns) != len(fieldnames) or "" in columns:
+            raise ValueError(f"{path.name}: duplicate or empty present column")
         if not {"frame", "interval_ms", "monotonic_ns", "pid"} <= columns:
             raise ValueError(f"{path.name}: incompatible present CSV")
         tracks_ring = bool(columns.intersection(UPLOAD_RING))
@@ -131,6 +143,8 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
         excess_30hz_scaled_ns = 0
         first_counts = counts = None
         for r in reader:
+            if None in r or None in r.values():
+                raise ValueError(f"{path.name}: wrong number of fields in present row {reader.line_num}")
             try:
                 frame, stamp, current_pid = (int(r[k]) for k in ("frame", "monotonic_ns", "pid"))
                 dt = float(r["interval_ms"])
