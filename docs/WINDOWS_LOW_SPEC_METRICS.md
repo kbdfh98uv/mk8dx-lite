@@ -106,6 +106,11 @@ exceeds that budget on its own. For example, 40 ms and 60 ms back to back
 plus 140 ms of a trailing gap give a 240 ms observed streak, while the
 complete-interval streak remains 100 ms. The paired result reports the change
 in the observed streak separately from p95/p99.
+`observed_excess_over_30hz_ms` sums the part of each observed QPC gap beyond
+1/30 second, including only in-window time from the trailing gap. Two
+separate 50 ms gaps contribute about 33.33 ms total, even if neither is the
+longest stall. The A/B delta compares this accumulated excess over equal
+windows. It is not a count of dropped frames or a measure of display scanout.
 `max_complete_interval_ms`, p95 and p99 still exclude the trailing partial
 interval. Re-record a trace if the clocks disagree. New
 engine captures derive both values from one QPC reading per present. The 5 ms

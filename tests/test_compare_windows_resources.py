@@ -212,6 +212,11 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(frames["last_frame"], last_frame)
         self.assertEqual(frames["p99_ms"], 55)
         self.assertEqual(frames["max_observed_present_gap_ms"], (start + ab.NS - last) / 1e6)
+        other = pair["present"]["candidate"]["observed_excess_over_30hz_ms"]
+        self.assertLess(other, frames["observed_excess_over_30hz_ms"])
+        self.assertAlmostEqual(pair["present"]["delta_candidate_minus_baseline_ms"]
+                               ["observed_excess_over_30hz_ms"],
+                               other - frames["observed_excess_over_30hz_ms"], places=6)
         self.assertEqual(frames["max_complete_interval_ms"], 55)
         self.assertEqual(frames["trailing_partial_interval"], {
             "ending_frame": last_frame + 1, "recorded_interval_ms": 697,
@@ -269,6 +274,10 @@ class ResourcePairTests(unittest.TestCase):
                 self.assertEqual(metrics["max_complete_interval_ms"], 60)
                 self.assertEqual(metrics["slower_than_30hz"]["longest_run_ms"], 100)
                 self.assertAlmostEqual(metrics["longest_observed_slow_streak_30hz_ms"], expected)
+                expected_excess = (45 + 50 + 40 + 60) - 4 * (1000 / 30)
+                expected_excess += max(0, overlap * 30 - ab.NS) / 30e6
+                self.assertAlmostEqual(metrics["observed_excess_over_30hz_ms"],
+                                       expected_excess, places=12)
 
     def test_interval_starting_at_exact_cutoff_does_not_overlap(self):
         a, _ = self.qpc_inputs()
@@ -276,6 +285,7 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(frames["last_frame"], 44)
         self.assertEqual(frames["intervals"], 4)
         self.assertEqual(frames["max_observed_present_gap_ms"], 16)
+        self.assertEqual(frames["observed_excess_over_30hz_ms"], 0)
         self.assertIsNone(frames["trailing_partial_interval"])
 
     def test_exact_cutoff_at_eof_counts_endpoint_and_its_texture_counters(self):
