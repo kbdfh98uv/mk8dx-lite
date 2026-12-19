@@ -1,0 +1,28 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4710,7 +4710,8 @@
+         std::span<T> tail;
+         size_t next = 0;
+     public:
+-        explicit PipelineVertexArena(std::span<T> initial = {}) : tail(initial) {}
++        explicit PipelineVertexArena(std::span<T> initial = {}, size_t first_overflow = 0)
++            : tail(initial), next(first_overflow) {}
+         std::span<const T> Keep(std::span<const T> input) {
+             if (input.empty()) return {};
+             if (input.size() > tail.size()) {
+@@ -4754,8 +4755,12 @@
+         };
+         bool serial_miss = false;
+         std::vector<Job> jobs;
+-        PipelineVertexArena<VkVertexInputAttributeDescription> queued_attrs;
+-        PipelineVertexArena<VkVertexInputBindingDescription> queued_binds;
++        // The first few cold pipelines can share these uninitialized inline
++        // blocks. They outlive all workers and avoid heap allocations on short bursts.
++        std::array<VkVertexInputAttributeDescription, 32> inline_attrs;
++        std::array<VkVertexInputBindingDescription, 16> inline_binds;
++        PipelineVertexArena<VkVertexInputAttributeDescription> queued_attrs{inline_attrs, inline_attrs.size()};
++        PipelineVertexArena<VkVertexInputBindingDescription> queued_binds{inline_binds, inline_binds.size()};
+         // The arena blocks stay alive until all workers join. Each job sees
+         // the active attachment order and formats at discovery, not the mutable walk state.
+         std::array<Image*, 8> inline_colors;
