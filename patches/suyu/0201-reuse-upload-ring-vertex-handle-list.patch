@@ -1,0 +1,93 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2663,6 +2663,7 @@
+         ring_ptr = static_cast<u8*>(mapped);
+         // Published by the first queued job under the upload pool mutex.
+         upload_stream.SetBase(ring_ptr);
++        ring_vertex_buffers.fill(ring);
+         return true;
+     }
+ 
+@@ -4000,6 +4001,7 @@
+         u32 depth_layer = 0;
+     };
+ 
++    static constexpr size_t kGameVertexStreams = 16;
+     struct DrawState : PipelineWalkState {
+         std::vector<u64> program;
+         std::vector<u32> attribs;
+@@ -4012,7 +4014,7 @@
+             u64 address = 0, size = 0;
+             u64 snapshot = 0; ///< offset + 1 into Frame::snapshot, or 0
+         };
+-        std::array<Range, 16> vertex_buffers{};
++        std::array<Range, kGameVertexStreams> vertex_buffers{};
+         std::array<std::array<Range, 16>, 6> uniforms{};
+         std::array<std::array<u64, 32>, 6> textures{};
+         u64 compute_program = 0;
+@@ -4153,7 +4155,7 @@
+         if (vs.stage != Shader::Stage::VertexB) {
+             return;
+         }
+-        std::array<s32, 16> stream_binding;
++        std::array<s32, kGameVertexStreams> stream_binding;
+         stream_binding.fill(-1);
+         s32 zero_binding = -1;
+         for (u32 inputs = vs.vertex_inputs; inputs; inputs &= inputs - 1) {
+@@ -4164,7 +4166,7 @@
+             // The format field is wider than 6 bits: packed normals use
+             // RGB10A2SN (105), which a 6-bit read turned into RGBA16F (41).
+             const VkFormat format = MapVertexFormat(static_cast<u8>(word >> 21));
+-            if (format == VK_FORMAT_UNDEFINED || stream >= 16) {
++            if (format == VK_FORMAT_UNDEFINED || stream >= stream_binding.size()) {
+                 // The shader reads an input the game binds nothing to. Vulkan wants an attribute for every input: zeros.
+                 if (zero_binding < 0) {
+                     zero_binding = static_cast<s32>(out.binds.size());
+@@ -6405,15 +6407,12 @@
+         const VertexLayout& layout = CachedVertexLayout(prog->stages.front(), st.attribs, st.streams);
+         const auto& attrs = layout.attrs;
+         const auto& binds = layout.binds;
+-        auto& vb_buffers = draw_vb_buffers;
+         auto& vb_offsets = draw_vb_offsets;
+-        vb_buffers.clear();
+         vb_offsets.clear();
+         for (const u32 stream : layout.streams) {
+             if (stream == kZeroStream) {
+                 const auto zeros = ZeroVertexOffset();
+                 if (!zeros) return false;
+-                vb_buffers.push_back(ring);
+                 vb_offsets.push_back(*zeros);
+                 continue;
+             }
+@@ -6471,9 +6470,11 @@
+             if (!off) {
+                 return false;
+             }
+-            vb_buffers.push_back(ring);
+             vb_offsets.push_back(*off);
+         }
++        // Every stream, including the zero input, reads from the upload ring.
++        // Reuse its handle list; only the per-draw offsets can change.
++        const auto vb_buffers = std::span<const VkBuffer>{ring_vertex_buffers}.first(vb_offsets.size());
+ 
+         // Descriptors first: resolving them may upload textures, which has to
+         // happen outside a render pass.
+@@ -9360,7 +9361,7 @@
+     void RecordObjMvDraw(ProgramEntry& prog, const DrawState& st, VkPrimitiveTopology topology, const VertexLayout& layout,
+                          const std::vector<VkWriteDescriptorSet>& writes, VkDescriptorSet set, const std::array<u8, kPushSize>& push,
+                          const VkViewport& vp, const VkViewport& vp_plain, const VkRect2D& sc, const float* bias,
+-                         const std::vector<VkBuffer>& vbs, const std::vector<VkDeviceSize>& vb_offs, bool indexed, u64 index_offset,
++                         std::span<const VkBuffer> vbs, const std::vector<VkDeviceSize>& vb_offs, bool indexed, u64 index_offset,
+                          VkIndexType index_type, u64 index_address, u32 count, u32 first, s32 base_vertex) {
+         const u32 prims = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? count / 3 : count >= 3 ? count - 2 : 0;
+         if (prims == 0) return;
+@@ -12920,7 +12921,7 @@
+     // Scratch for Draw(), which runs for every draw of every frame: these keep their capacity, so a draw allocates nothing.
+     VertexLayout draw_layout;
+     std::array<VertexLayoutEntry, 64> vertex_layout_cache;
+-    std::vector<VkBuffer> draw_vb_buffers;
++    std::array<VkBuffer, kGameVertexStreams + 1> ring_vertex_buffers; // includes the zero stream
+     std::vector<VkDeviceSize> draw_vb_offsets;
+     std::vector<VkWriteDescriptorSet> draw_writes;
+     std::vector<VkDescriptorBufferInfo> draw_buffer_infos;

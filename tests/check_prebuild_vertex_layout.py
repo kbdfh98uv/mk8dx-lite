@@ -51,6 +51,9 @@ def main():
     old, new = (Path(path).read_text() for path in sys.argv[1:3])
     vertex_format = section(new, "VkFormat MapVertexFormat(", "\n}\n") + "\n}\n"
     layouts = section(new, "    static constexpr u32 kZeroStream", "    // ------------------------------------------------------------- programs")
+    if "kGameVertexStreams" in layouts:
+        limit = next(line for line in new.splitlines() if "static constexpr size_t kGameVertexStreams" in line)
+        layouts = limit + "\n" + layouts
     layouts = layouts.replace("        static const bool enabled", "        ++calls;\n        static const bool enabled", 1)
     harness = r"""
 #include <vulkan/vulkan.h>
