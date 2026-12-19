@@ -859,9 +859,16 @@ class MetricsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             present, resources = self.matched_capture(Path(tmp), 0, fast=False)
             rows = present.read_text().splitlines()
-            for offset, value in ((1, '500'), (2, '45'), (201, '250')):
+            added_ns = 0
+            for offset in range(1, len(rows)):
                 row = rows[offset].split(',')
-                row[1] = value
+                if offset == 1:
+                    row[1] = '500'  # Before the window; no preceding timestamp to check.
+                elif offset in (2, 201):
+                    value = 45 if offset == 2 else 250
+                    row[1] = str(value)
+                    added_ns += (value - 20) * 1_000_000
+                row[5] = str(int(row[5]) + added_ns)
                 rows[offset] = ','.join(row)
             present.write_text('\n'.join(rows) + '\n')
             # Standalone per-row analysis keeps its original meaning.
@@ -889,6 +896,26 @@ class MetricsTests(unittest.TestCase):
             present.write_text('\n'.join(invalid) + '\n')
             with self.assertRaisesRegex(ValueError, 'ring counters changed or reset'):
                 metrics.timeline(present, resources, 10, 210, .75)
+
+    def test_timeline_rejects_present_intervals_that_disagree_with_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present, resources = self.matched_capture(Path(tmp), 0, fast=False)
+            original = present.read_text().splitlines()
+            for offset, reported in ((2, '25.000001'), (100, '250'), (201, '26')):
+                with self.subTest(offset=offset, reported=reported):
+                    rows = original.copy()
+                    fields = rows[offset].split(',')
+                    fields[1] = reported
+                    rows[offset] = ','.join(fields)
+                    present.write_text('\n'.join(rows) + '\n')
+                    with self.assertRaisesRegex(ValueError, f'monotonic clock at frame {offset + 9}'):
+                        metrics.timeline(present, resources, 10, 210, .75)
+            rows = original.copy()
+            fields = rows[2].split(',')
+            fields[1] = '25'
+            rows[2] = ','.join(fields)
+            present.write_text('\n'.join(rows) + '\n')
+            self.assertEqual(metrics.timeline(present, resources, 10, 210, .75)['present']['worst_ms'], 25)
 
     def test_compare_timeline_cli_accepts_independent_replay_marker_ranges(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -15,6 +15,10 @@ import shutil
 import time
 
 
+# The renderer samples steady_clock and CLOCK_MONOTONIC separately.
+PRESENT_CLOCK_SKEW_MS = 5
+
+
 def fields(path):
     result = {}
     for line in path.read_text().splitlines():
@@ -370,8 +374,10 @@ def present_stats(path, first, last, *, clock=False, inside_markers=False, clock
             if frame != expected:
                 raise ValueError(f'non-contiguous native frame range: expected {expected}, got {frame}')
             expected += 1
+            interval_ms = None
             if not inside_markers or frame != first:
-                values.append(float(row['interval_ms']))
+                interval_ms = float(row['interval_ms'])
+                values.append(interval_ms)
             if tracks_texture_batch:
                 batch = present_counter(row, 'texture_batch_mib', path)
                 if not 0 <= batch <= 512:
@@ -400,6 +406,11 @@ def present_stats(path, first, last, *, clock=False, inside_markers=False, clock
                     monotonic_first, pid = stamp, frame_pid
                 elif stamp <= monotonic_last or pid != frame_pid:
                     raise ValueError('present timestamp reset or process changed')
+                elif interval_ms is not None:
+                    clock_interval_ms = (stamp - monotonic_last) / 1_000_000
+                    if abs(clock_interval_ms - interval_ms) > PRESENT_CLOCK_SKEW_MS:
+                        raise ValueError(f'{path}: present interval disagrees with Linux monotonic clock '
+                                         f'at frame {frame}')
                 monotonic_last = stamp
                 if clock_stamps is not None:
                     clock_stamps.append(stamp)
