@@ -111,10 +111,13 @@ in the observed streak separately from p95/p99.
 separate 50 ms gaps contribute about 33.33 ms total, even if neither is the
 longest stall. The A/B delta compares this accumulated excess over equal
 windows. It is not a count of dropped frames or a measure of display scanout.
-`max_complete_interval_ms`, p95 and p99 still exclude the trailing partial
-interval. Re-record a trace if the clocks disagree. New
-engine captures derive both values from one QPC reading per present. The 5 ms
-tolerance remains for older logs.
+The complete-interval median, maximum, p95/p99 and slow-frame streaks use
+QPC endpoint differences and exclude the trailing partial interval. The CSV
+interval is checked for consistency, not used to classify slow frames. This
+keeps legacy clock skew from moving a frame across a pacing threshold. The
+trailing diagnostic still displays its original `recorded_interval_ms`.
+Re-record a trace if the clocks disagree. New engine captures derive both
+values from one QPC reading per present. The 5 ms tolerance remains for older logs.
 The timestamps align CPU and RAM with the chosen frames; they don't establish
 what caused a stall. The CPU-per-presentation estimate uses only queue
 completions after the first and through the last CPU sample midpoint; it is

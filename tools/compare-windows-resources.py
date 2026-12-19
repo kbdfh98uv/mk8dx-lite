@@ -108,11 +108,11 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
                 if frame != prior[0] + 1 or stamp <= prior[1] or current_pid != pid:
                     raise ValueError(f"{path.name}: present gap, restart or PID mismatch")
                 end = start + span
+                qpc_interval_ms = (stamp - prior[1]) / 1e6
                 if prior[1] < end:
-                    # The interval and QPC stamp are read separately in the engine.
-                    # Allow small skew, but don't let contradictory data turn into
-                    # a false stall, hide a real one, or skew the percentiles.
-                    qpc_interval_ms = (stamp - prior[1]) / 1e6
+                    # Legacy captures read the interval and stamp separately.
+                    # Validate the reported interval, then use endpoints on the
+                    # same clock as the comparison window for all pacing stats.
                     if abs(qpc_interval_ms - dt) > PRESENT_CLOCK_SKEW_MS:
                         raise ValueError(f"{path.name}: present interval disagrees with Windows QPC "
                                          f"at frame {frame}")
@@ -133,7 +133,7 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
                         completions.append(stamp)
                     if texture_budget is not None:
                         counts = texture_counters(path, r, texture_budget, counts)
-                    times.append(dt)
+                    times.append(qpc_interval_ms)
                 if stamp >= end:
                     overlap_ns = end - prior[1] if stamp > end else 0
                     last_frame = prior[0] if stamp > end else frame

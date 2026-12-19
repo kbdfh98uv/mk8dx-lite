@@ -252,9 +252,32 @@ class ResourcePairTests(unittest.TestCase):
         a.write_text("\n".join(result) + "\n")
         _, qpc_start, measured = ab.present_window(a, 40, ab.NS)
         self.assertEqual(qpc_start, start)
-        self.assertEqual(measured["p99_ms"], 247)
+        self.assertEqual(measured["p99_ms"], 250)
+        self.assertEqual(measured["max_complete_interval_ms"], 250)
         self.assertEqual(measured["max_observed_present_gap_ms"], 250)
         self.assertEqual(measured["over_50_ms"]["intervals"], 1)
+
+    def test_legacy_skew_does_not_move_complete_intervals_across_budgets(self):
+        a, _ = self.qpc_inputs()
+        header, first, *_ = a.read_text().splitlines()
+        frame, _, origin, pid = map(int, first.split(","))
+        elapsed_ms = 0
+        rows = [header, first]
+        for j, (reported_ms, actual_ms) in enumerate(((35, 31), (31, 35), (53, 49), (20, 20)), 1):
+            elapsed_ms += actual_ms
+            rows.append(f"{frame+j},{reported_ms},{origin+elapsed_ms*1_000_000},{pid}")
+        a.write_text("\n".join(rows) + "\n")
+        _, _, measured = ab.present_window(a, frame, elapsed_ms * 1_000_000)
+        self.assertEqual(measured["intervals"], 4)
+        self.assertEqual(measured["median_ms"], 33)
+        self.assertEqual(measured["p95_ms"], 49)
+        self.assertEqual(measured["p99_ms"], 49)
+        self.assertEqual(measured["max_observed_present_gap_ms"], 49)
+        self.assertEqual(measured["slower_than_30hz"], {
+            "intervals": 2, "longest_run_intervals": 2, "longest_run_ms": 84,
+        })
+        self.assertEqual(measured["over_50_ms"]["intervals"], 0)
+        self.assertEqual(measured["longest_observed_slow_streak_30hz_ms"], 84)
 
     def test_observed_slow_streak_clips_at_cutoff_without_changing_complete_stats(self):
         a, _ = self.qpc_inputs()
