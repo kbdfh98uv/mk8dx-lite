@@ -1,0 +1,46 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4589,12 +4589,14 @@
+         // Publish only after every worker has joined.
+         decltype(programs) queued;
+         std::vector<std::pair<decltype(queued)::iterator, const TextureTable*>> jobs;
+-        // Allocate tables in small blocks so a new snapshot never copies old ones.
++        // Put the first snapshot on the stack and allocate overflow in small
++        // blocks, so a one-snapshot frame never needs heap storage for it.
++        TextureTable first_snapshot; // overwritten before any job sees it
+         // Job pointers stay valid through worker completion.
+         std::vector<std::unique_ptr<TextureTable[]>> texture_blocks;
+         TextureTable* latest_snapshot = nullptr;
+         bool texture_table_touched = false;
+-        size_t table_capacity = 0, block_left = 0;
++        size_t table_capacity = 1, block_left = 0;
+         TextureTable* next_snapshot = nullptr;
+         // Membership only: discovery order is kept in tex_jobs, never in these sets.
+         static const bool no_prefetch = std::getenv("KARTRECOMP_NATIVE_NOPREFETCH") != nullptr;
+@@ -4651,14 +4653,18 @@
+                     // not on every binding change in a warm frame.
+                     if (!latest_snapshot ||
+                         (texture_table_touched && *latest_snapshot != textures)) {
+-                        if (block_left == 0) {
+-                            block_left = std::clamp<size_t>(table_capacity, 1, 16);
+-                            texture_blocks.push_back(std::make_unique_for_overwrite<TextureTable[]>(block_left));
+-                            next_snapshot = texture_blocks.back().get();
+-                            table_capacity += block_left;
++                        if (!latest_snapshot) {
++                            latest_snapshot = &first_snapshot;
++                        } else {
++                            if (block_left == 0) {
++                                block_left = std::clamp<size_t>(table_capacity, 1, 16);
++                                texture_blocks.push_back(std::make_unique_for_overwrite<TextureTable[]>(block_left));
++                                next_snapshot = texture_blocks.back().get();
++                                table_capacity += block_left;
++                            }
++                            --block_left;
++                            latest_snapshot = next_snapshot++;
+                         }
+-                        --block_left;
+-                        latest_snapshot = next_snapshot++;
+                         *latest_snapshot = textures;
+                     }
+                     // No subsequent job needs a comparison until a valid
