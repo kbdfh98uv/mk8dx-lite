@@ -1,0 +1,25 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -5087,15 +5087,16 @@
+             for (size_t i = done; i < end; ++i) {
+                 auto& entry = decoded[i - done];
+                 decoded_bytes += entry->output.size();
+-                const auto status_before = entry->status;
+-                const auto info_before = entry->info;
+                 SampledTexture tex = CreateTexture(jobs[i].second, *entry);
+                 {
+                     static const bool face_trace = [] { const char* v = std::getenv("KARTRECOMP_FACE_TRACE"); return v && *v == '1'; }();
+                     static int pf_lines = 0;
+-                    if (face_trace && !tex.ok && pf_lines++ < 60)
+-                        fmt::print(stderr, "face-trace frame {} prefetch failed: status {} pixel format {} -> vk {} {}x{} levels {}\n", frames, static_cast<int>(status_before),
+-                                   static_cast<int>(info_before.format), static_cast<int>(tex.format), info_before.size.width, info_before.size.height, info_before.resources.levels);
++                    if (face_trace && !tex.ok && pf_lines++ < 60) {
++                        // CreateTexture can release the payload, but leaves status and image metadata intact.
++                        const auto& info = entry->info;
++                        fmt::print(stderr, "face-trace frame {} prefetch failed: status {} pixel format {} -> vk {} {}x{} levels {}\n", frames, static_cast<int>(entry->status),
++                                   static_cast<int>(info.format), static_cast<int>(tex.format), info.size.width, info.size.height, info.resources.levels);
++                    }
+                 }
+                 entry.reset(); // also releases any payload left by a failed upload
+                 if (tex.ok || tex.format == VK_FORMAT_UNDEFINED) {
