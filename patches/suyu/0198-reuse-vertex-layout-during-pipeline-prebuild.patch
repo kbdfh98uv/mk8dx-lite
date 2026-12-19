@@ -1,0 +1,45 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4783,6 +4783,11 @@
+         // failed lookups until the graphics stages or unsigned outputs change.
+         const ProgramEntry* prebuild_program = nullptr;
+         std::optional<u32> prebuild_program_mask;
++        // The last layout remains valid until the next CachedVertexLayout call
++        // in this walk. Queued jobs copy its Vulkan descriptions into arenas.
++        const VertexLayout* prebuild_layout = nullptr;
++        Shader::Stage prebuild_layout_stage = Shader::Stage::VertexB;
++        u32 prebuild_vertex_inputs = 0;
+         PrebuildTopologyMemo checked_topologies;
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+@@ -4807,10 +4812,12 @@
+             case Op::BindVertexAttribs:
+                 if (checked_topologies.Any() && std::ranges::equal(attribs, c.words)) continue;
+                 attribs = c.words;
++                prebuild_layout = nullptr;
+                 break;
+             case Op::BindVertexStreams:
+                 if (checked_topologies.Any() && std::ranges::equal(streams, c.words)) continue;
+                 streams = c.words;
++                prebuild_layout = nullptr;
+                 break;
+             // A repeated register write cannot invalidate a checked key.
+             // Keep the ordinary reset for changed values and other state.
+@@ -4872,7 +4879,15 @@
+                     prebuild_program_mask = st.uint_output_mask;
+                 }
+                 if (!prebuild_program || !prebuild_program->ok || prebuild_program->unsupported_resources) continue;
+-                const auto& layout = CachedVertexLayout(prebuild_program->stages.front(), attribs, streams);
++                const auto& vs = prebuild_program->stages.front();
++                // Program variants may share the same vertex input requirements.
++                if (!prebuild_layout || prebuild_layout_stage != vs.stage ||
++                    prebuild_vertex_inputs != vs.vertex_inputs) {
++                    prebuild_layout = &CachedVertexLayout(vs, attribs, streams);
++                    prebuild_layout_stage = vs.stage;
++                    prebuild_vertex_inputs = vs.vertex_inputs;
++                }
++                const auto& layout = *prebuild_layout;
+                 PipelineKeyInto(key, *prebuild_program, st, *topology, layout.attrs, layout.binds);
+                 if (pipelines.contains(key)) continue;
+                 if (no_parallel) {
