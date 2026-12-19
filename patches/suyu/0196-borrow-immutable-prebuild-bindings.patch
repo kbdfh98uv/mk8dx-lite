@@ -1,0 +1,204 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3977,9 +3977,6 @@
+     // The pipeline walk shares render-target handling and ordered graphics
+     // state, but never reads guest draw or compute binding tables.
+     struct PipelineWalkState {
+-        std::vector<u64> program;
+-        std::vector<u32> attribs;
+-        std::vector<u32> streams; // stride, divisor pairs
+         u64 depth_stencil = 0x22; // NVN defaults: depth write on, LESS, test off
+         u64 color = 0x0803'0000;
+         u32 channel_mask = 0xFFFF'FFFF;
+@@ -4004,6 +4001,9 @@
+     };
+ 
+     struct DrawState : PipelineWalkState {
++        std::vector<u64> program;
++        std::vector<u32> attribs;
++        std::vector<u32> streams; // stride, divisor pairs
+         // Dynamic draw state is not needed by the pipeline prebuild walk.
+         float bias_factor = 0, bias_units = 0, bias_clamp = 0;
+         float blend_color[4]{};              ///< SetBlendColor (dynamic state)
+@@ -4145,7 +4145,8 @@
+     };
+ 
+     /// `out` keeps its capacity across draws, including the pipeline prebuild walk.
+-    static void ComputeVertexLayoutInto(const ProgramEntry::Stage& vs, const PipelineWalkState& st, VertexLayout& out) {
++    static void ComputeVertexLayoutInto(const ProgramEntry::Stage& vs, std::span<const u32> attribs,
++                                        std::span<const u32> streams, VertexLayout& out) {
+         out.attrs.clear();
+         out.binds.clear();
+         out.streams.clear();
+@@ -4157,7 +4158,7 @@
+         s32 zero_binding = -1;
+         for (u32 inputs = vs.vertex_inputs; inputs; inputs &= inputs - 1) {
+             const u32 i = static_cast<u32>(std::countr_zero(inputs));
+-            const u32 word = i < st.attribs.size() ? st.attribs[i] : 0;
++            const u32 word = i < attribs.size() ? attribs[i] : 0;
+             const u32 stream = word & 0x1F;
+             const u32 offset = (word >> 7) & 0x3FFF;
+             // The format field is wider than 6 bits: packed normals use
+@@ -4174,8 +4175,8 @@
+                 continue;
+             }
+             if (stream_binding[stream] < 0) {
+-                const u32 stride = stream * 2 < st.streams.size() ? st.streams[stream * 2] : 0;
+-                const u32 divisor = stream * 2 + 1 < st.streams.size() ? st.streams[stream * 2 + 1] : 0;
++                const u32 stride = stream * 2 < streams.size() ? streams[stream * 2] : 0;
++                const u32 divisor = stream * 2 + 1 < streams.size() ? streams[stream * 2 + 1] : 0;
+                 stream_binding[stream] = static_cast<s32>(out.binds.size());
+                 out.binds.push_back({static_cast<u32>(out.binds.size()), stride,
+                                      divisor ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX});
+@@ -4195,20 +4196,21 @@
+         VertexLayout layout;
+     };
+ 
+-    const VertexLayout& CachedVertexLayout(const ProgramEntry::Stage& vs, const PipelineWalkState& st) {
++    const VertexLayout& CachedVertexLayout(const ProgramEntry::Stage& vs, std::span<const u32> attribs,
++                                        std::span<const u32> streams) {
+         static const bool enabled = [] {
+             const char* v = std::getenv("KARTRECOMP_NATIVE_LAYOUT_CACHE");
+             return v && *v == '1';
+         }();
+         if (!enabled || vs.stage != Shader::Stage::VertexB ||
+-            st.attribs.size() > 32 || st.streams.size() > 32) {
+-            ComputeVertexLayoutInto(vs, st, draw_layout);
++            attribs.size() > 32 || streams.size() > 32) {
++            ComputeVertexLayoutInto(vs, attribs, streams, draw_layout);
+             return draw_layout;
+         }
+         // Mix a few declaration words and the shader address for distribution.
+         // Even shader-address reuse or arbitrary collisions cannot return stale data.
+         u64 hash = vs.data ^ (vs.data >> 17);
+-        const auto mix = [&hash](const std::vector<u32>& words) {
++        const auto mix = [&hash](std::span<const u32> words) {
+             hash = hash * 0x9e3779b185ebca87ULL + words.size();
+             if (!words.empty()) {
+                 hash = hash * 0x9e3779b185ebca87ULL + words.front();
+@@ -4216,16 +4218,16 @@
+                 hash = hash * 0x9e3779b185ebca87ULL + words.back();
+             }
+         };
+-        mix(st.attribs);
+-        mix(st.streams);
++        mix(attribs);
++        mix(streams);
+         auto& entry = vertex_layout_cache[(hash ^ (hash >> 32)) & (vertex_layout_cache.size() - 1)];
+         if (!entry.valid || entry.vertex_inputs != vs.vertex_inputs ||
+-            entry.attribs != st.attribs || entry.streams != st.streams) {
++            !std::ranges::equal(entry.attribs, attribs) || !std::ranges::equal(entry.streams, streams)) {
+             entry.valid = false;
+             entry.vertex_inputs = vs.vertex_inputs;
+-            entry.attribs.assign(st.attribs.begin(), st.attribs.end());
+-            entry.streams.assign(st.streams.begin(), st.streams.end());
+-            ComputeVertexLayoutInto(vs, st, entry.layout);
++            entry.attribs.assign(attribs.begin(), attribs.end());
++            entry.streams.assign(streams.begin(), streams.end());
++            ComputeVertexLayoutInto(vs, attribs, streams, entry.layout);
+             entry.valid = true;
+         }
+         return entry.layout;
+@@ -4272,15 +4274,11 @@
+ 
+     using TextureTable = std::array<std::array<u64, 32>, 6>;
+ 
+-    static const std::vector<u64>& ProgramLookupKey(std::vector<u64>& scratch,
+-                                                    const std::vector<u64>& stages, u32 uint_mask) {
+-        // Regular output uses the immutable stage vector as-is. Only an
+-        // integer-output variant needs an extended key in reusable scratch.
+-        if (!uint_mask) return stages;
++    static void ExtendIntegerProgramKey(std::vector<u64>& scratch,
++                                        std::span<const u64> stages, u32 uint_mask) {
+         scratch.assign(stages.begin(), stages.end());
+         scratch.push_back(~0ULL);
+         scratch.push_back(uint_mask);
+-        return scratch;
+     }
+ 
+     /// Bit i: color target i is an unsigned-integer format (shader outputs uint).
+@@ -4311,7 +4309,8 @@
+             std::equal(stages.begin(), stages.end(), last_program_stages.begin(), last_program_stages.end())) {
+             return last_program;
+         }
+-        const auto& datas = ProgramLookupKey(program_key_scratch, stages, uint_mask);
++        if (uint_mask) ExtendIntegerProgramKey(program_key_scratch, stages, uint_mask);
++        const auto& datas = uint_mask ? program_key_scratch : stages;
+         const auto [it, inserted] = programs.try_emplace(datas);
+         if (!inserted) {
+             if (it->second.speculative) {
+@@ -4774,6 +4773,12 @@
+         std::vector<u64> program_key;
+         std::string key;
+         PipelineWalkState st = persistent_state;
++        // The frame owns its commands until the walk and workers finish.
++        // Recording updates persistent bindings only after this pre-pass.
++        // Jobs still own stable copies of the derived Vulkan layouts.
++        std::span<const u64> program = persistent_state.program;
++        std::span<const u32> attribs = persistent_state.attribs;
++        std::span<const u32> streams = persistent_state.streams;
+         PrebuildTopologyMemo checked_topologies;
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+@@ -4788,19 +4793,19 @@
+                 const auto bound = c.Shaders();
+                 if (c.stage == 0x20 && bound.size() == 1) continue;
+                 if (checked_topologies.Any() &&
+-                    std::equal(bound.begin(), bound.end(), st.program.begin(), st.program.end())) {
++                    std::ranges::equal(bound, program)) {
+                     continue;
+                 }
+-                st.program.assign(bound.begin(), bound.end());
++                program = bound;
+                 break;
+             }
+             case Op::BindVertexAttribs:
+-                if (checked_topologies.Any() && st.attribs == c.words) continue;
+-                st.attribs = c.words;
++                if (checked_topologies.Any() && std::ranges::equal(attribs, c.words)) continue;
++                attribs = c.words;
+                 break;
+             case Op::BindVertexStreams:
+-                if (checked_topologies.Any() && st.streams == c.words) continue;
+-                st.streams = c.words;
++                if (checked_topologies.Any() && std::ranges::equal(streams, c.words)) continue;
++                streams = c.words;
+                 break;
+             // A repeated register write cannot invalidate a checked key.
+             // Keep the ordinary reset for changed values and other state.
+@@ -4844,17 +4849,21 @@
+                 break;
+             }
+             case Op::Draw: {
+-                if (st.discard || st.program.empty() || c.draw == DrawKind::Other) continue;
++                if (st.discard || program.empty() || c.draw == DrawKind::Other) continue;
+                 // No live pipeline/program state changes during this walk.
+                 // Repeated draws under the same state cannot queue a new key.
+                 const u32 raw_topology = static_cast<u32>(c.args[0]);
+                 if (!checked_topologies.First(raw_topology)) continue;
+                 const auto topology = MapTopology(raw_topology);
+                 if (!topology) continue;
+-                const auto& datas = ProgramLookupKey(program_key, st.program, st.uint_output_mask);
+-                const auto it = programs.find(datas);
++                auto lookup = program;
++                if (st.uint_output_mask) {
++                    ExtendIntegerProgramKey(program_key, program, st.uint_output_mask);
++                    lookup = program_key;
++                }
++                const auto it = programs.find(lookup);
+                 if (it == programs.end() || !it->second.ok || it->second.unsupported_resources) continue;
+-                const auto& layout = CachedVertexLayout(it->second.stages.front(), st);
++                const auto& layout = CachedVertexLayout(it->second.stages.front(), attribs, streams);
+                 PipelineKeyInto(key, it->second, st, *topology, layout.attrs, layout.binds);
+                 if (pipelines.contains(key)) continue;
+                 if (no_parallel) {
+@@ -6363,7 +6372,7 @@
+         }
+ 
+         // Vertex input: the attributes the vertex shader reads, one upload per stream.
+-        const VertexLayout& layout = CachedVertexLayout(prog->stages.front(), st);
++        const VertexLayout& layout = CachedVertexLayout(prog->stages.front(), st.attribs, st.streams);
+         const auto& attrs = layout.attrs;
+         const auto& binds = layout.binds;
+         auto& vb_buffers = draw_vb_buffers;
