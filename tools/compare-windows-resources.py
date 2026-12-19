@@ -95,12 +95,36 @@ def texture_counters(path, row, budget, previous):
     return values
 
 
+UPLOAD_RING = ("ring_used_bytes", "ring_capacity_bytes", "ring_overflows")
+
+
+def upload_ring(path, row, prior_capacity):
+    try:
+        used, capacity, overflows = (int(row[key]) for key in UPLOAD_RING)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"{path.name}: missing or invalid upload-ring counters") from exc
+    if capacity <= 0 or not 0 <= used <= capacity or overflows < 0:
+        raise ValueError(f"{path.name}: invalid upload-ring counters")
+    if prior_capacity is not None and capacity != prior_capacity:
+        raise ValueError(f"{path.name}: upload-ring capacity changed during the guarded window")
+    if overflows:
+        raise ValueError(f"{path.name}: upload-ring overflow at or before a window marker; "
+                         "visual fidelity is not established")
+    return used, capacity
+
+
 def present_window(path, first_frame, span, *, texture_budget=None, completions=None):
     """Use intervals with both endpoints inside the QPC window."""
     with path.open(encoding="utf-8", newline="") as file:
         reader = csv.DictReader(file)
-        if not {"frame", "interval_ms", "monotonic_ns", "pid"} <= set(reader.fieldnames or ()):
+        columns = set(reader.fieldnames or ())
+        if not {"frame", "interval_ms", "monotonic_ns", "pid"} <= columns:
             raise ValueError(f"{path.name}: incompatible present CSV")
+        tracks_ring = bool(columns.intersection(UPLOAD_RING))
+        if tracks_ring and not set(UPLOAD_RING) <= columns:
+            raise ValueError(f"{path.name}: incomplete upload-ring telemetry")
+        ring_capacity = None
+        peak_ring_used = 0
         start = prior = pid = None
         times = []
         max_observed_gap_ns = observed_slow_run_ns = longest_observed_slow_run_ns = 0
@@ -120,12 +144,20 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
                 if frame != first_frame:
                     break
                 start, pid = stamp, current_pid
+                if tracks_ring:
+                    peak_ring_used, ring_capacity = upload_ring(path, r, None)
                 if texture_budget is not None:
                     first_counts = counts = texture_counters(path, r, texture_budget, None)
             else:
                 if frame != prior[0] + 1 or stamp <= prior[1] or current_pid != pid:
                     raise ValueError(f"{path.name}: present gap, restart or PID mismatch")
                 end = start + span
+                if tracks_ring:
+                    # Guard the trailing interval, but don't use a sample beyond
+                    # the cutoff for the measured peak inside the window.
+                    used, _ = upload_ring(path, r, ring_capacity)
+                    if stamp <= end:
+                        peak_ring_used = max(peak_ring_used, used)
                 qpc_interval_ms = (stamp - prior[1]) / 1e6
                 if prior[1] < end:
                     # Legacy captures read the interval and stamp separately.
@@ -165,6 +197,8 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
                     result = {
                         "first_frame": first_frame, "last_frame": last_frame, "intervals": len(times),
                         "median_ms": median(times),
+                        "upload_ring": {"capacity_bytes": ring_capacity, "sampled_peak_used_bytes": peak_ring_used}
+                        if tracks_ring else None,
                         "max_complete_interval_ms": ordered[-1],
                         # QPC time without a completion, clipped to the comparison window.
                         "max_observed_present_gap_ms": max_observed_gap_ns / 1e6,
@@ -244,6 +278,7 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
     result["present"] = {
         "baseline": frames_a, "candidate": frames_b,
         "process_lifetimes_checked": have_lifetimes,
+        "upload_ring_checked_in_both_runs": all(f["upload_ring"] is not None for f in (frames_a, frames_b)),
         "delta_candidate_minus_baseline_ms": {
             key: round(frames_b[key] - frames_a[key], 6)
             for key in ("median_ms", "p95_ms", "p99_ms",

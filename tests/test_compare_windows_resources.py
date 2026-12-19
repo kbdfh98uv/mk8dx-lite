@@ -460,6 +460,43 @@ class ResourcePairTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     ab.present_window(b, 90, span, texture_budget=32)
 
+    def test_present_reports_upload_ring_peak_inside_window_and_marks_legacy(self):
+        a, b = self.qpc_inputs()
+        span = 4 * 16_000_000 - 1
+        args = (self.a, self.b, a, b, 40, 90, ab.NS, 3 * Q)
+        legacy = ab.compare_present(*args)["present"]
+        self.assertIsNone(legacy["baseline"]["upload_ring"])
+        self.assertFalse(legacy["upload_ring_checked_in_both_runs"])
+        for path in (a, b):
+            lines = path.read_text().splitlines()
+            path.write_text(lines[0] + ",ring_used_bytes,ring_capacity_bytes,ring_overflows\n" +
+                            "".join(f"{line},{i},200,0\n" for i, line in enumerate(lines[1:])))
+        _, _, window = ab.present_window(a, 40, span)
+        self.assertEqual(window["upload_ring"], {"capacity_bytes": 200, "sampled_peak_used_bytes": 3})
+        self.assertTrue(ab.compare_present(*args)["present"]["upload_ring_checked_in_both_runs"])
+
+    def test_present_rejects_untrustworthy_upload_ring_evidence(self):
+        a, _ = self.qpc_inputs()
+        lines = a.read_text().splitlines()
+        span = 4 * 16_000_000 - 1
+        header = ",ring_used_bytes,ring_capacity_bytes,ring_overflows"
+        cases = ((0, ",1,8,1", "upload-ring overflow"),
+                 (2, ",1,8,1", "upload-ring overflow"),
+                 (4, ",1,8,1", "upload-ring overflow"),
+                 (4, ",1,9,0", "capacity changed"),
+                 (1, ",9,8,0", "invalid upload-ring counters"),
+                 (1, ",1,8,", "missing or invalid upload-ring counters"))
+        for index, value, error in cases:
+            with self.subTest(index=index, value=value):
+                a.write_text(lines[0] + header + "\n" + "".join(
+                    line + (value if i == index else ",1,8,0") + "\n"
+                    for i, line in enumerate(lines[1:])))
+                with self.assertRaisesRegex(ValueError, error):
+                    ab.present_window(a, 40, span)
+        a.write_text(lines[0] + ",ring_overflows\n" + "".join(f"{line},0\n" for line in lines[1:]))
+        with self.assertRaisesRegex(ValueError, "incomplete upload-ring telemetry"):
+            ab.present_window(a, 40, span)
+
     def test_slow_streaks_measure_count_and_wall_time_separately(self):
         times = [33.0, 35, 70, 20, 50, 55, 110, 30, 33.333333, 33.333334]
         self.assertEqual(ab.slow_intervals(times, 1000/30),
