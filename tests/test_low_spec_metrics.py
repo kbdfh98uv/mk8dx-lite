@@ -432,6 +432,31 @@ class MetricsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'three independent'):
                 metrics.compare_resources(runs[:2], runs[2:], 1, 5, 1.5)
 
+    def test_elapsed_resource_comparison_checks_engine_sessions_without_cpu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [self.resource_file(root / str(i), 1000+i) for i in range(6)]
+            for i, path in enumerate(paths):
+                rows = [json.loads(line) for line in path.read_text().splitlines()]
+                for row in rows:
+                    row.update(linux_boot_fingerprint='a'*64,
+                               engine_cpu=dict(pid=20, start_ticks=100+i))
+                path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            args = (paths[:3], paths[3:], 1, 5, 1.5)
+            self.assertEqual(metrics.compare_resources(*args)['engine_sessions_checked'], 6)
+            rows = [json.loads(line) for line in paths[-1].read_text().splitlines()]
+            for row in rows:
+                row['engine_cpu']['start_ticks'] = 100
+            paths[-1].write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            with self.assertRaisesRegex(ValueError, 'duplicate engine sessions'):
+                metrics.compare_resources(*args)
+
+            # Same PID, different process start before the measured interval.
+            rows[0]['engine_cpu']['start_ticks'] = 105
+            paths[-1].write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            with self.assertRaisesRegex(ValueError, 'engine session changed'):
+                metrics.compare_resources(*args)
+
     def matched_capture(self, root, i, *, fast, device='0000:00:02.0', overflows=0):
         present = root / f'run-{i}.csv'
         resources = root / f'run-{i}.jsonl'

@@ -346,3 +346,10 @@ slow-record diagnostics, including CPU time spent on buffer snapshots.
 Native-present CSV and resource collection do not
 require this flag. Keep it off for the ordinary A/B comparison, or use the same
 setting in both runs when diagnosing a bottleneck.
+
+Elapsed resource comparisons check that a log's sampled engine PID and
+start ticks do not change, even outside the selected time window. Captures
+with a complete boot fingerprint in the window are checked for repeated
+engine lifetimes across files, including RAM-only comparisons. The
+`engine_sessions_checked` count indicates coverage; legacy logs without
+that metadata are not proof of independent launches.

@@ -634,7 +634,7 @@ def host_swap_reading(devices):
     return tuple(sorted(config)), total
 
 
-def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, drm=None, drm_engine=None):
+def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, drm=None, drm_engine=None, session_out=None):
     """Summarize complete resource samples within a matched capture window."""
     if not all(map(math.isfinite, (start, end, max_gap))) or not (0 <= start < end and max_gap > 0):
         raise ValueError('invalid capture window or maximum gap')
@@ -647,7 +647,7 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     sleeps = set()
     missing_sleep = False
     previous, covered_until = None, start
-    cpu_identity = None
+    cpu_identity = captured_engine = None
     first_cpu = last_cpu = None
     first_cpu_stamp = last_cpu_stamp = None
     first_cpu_modes = last_cpu_modes = None
@@ -692,6 +692,16 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                 if previous is not None and t <= previous:
                     raise ValueError('timestamps must be strictly increasing')
                 previous = t
+                if session_out is not None:
+                    stat = row.get('engine_cpu')
+                    identity = None if stat is None else (stat['pid'], stat['start_ticks'])
+                    if identity is not None and (
+                        any(type(value) is not int or value < 0 for value in identity) or not identity[0]
+                    ):
+                        raise ValueError('invalid engine session identity')
+                    if line_number > 1 and identity != captured_engine:
+                        raise ValueError('engine session changed or is missing within the capture')
+                    captured_engine = identity
                 if not start <= t < end:
                     continue
                 sample_starts += 1
@@ -892,6 +902,9 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
             result[field]['sampled_s'] = end_t - start_t
     if sleeps and missing_sleep:
         raise ValueError(f'{path}: incomplete sampler sleep metadata inside the capture window')
+    if session_out is not None:
+        session_out.append((boot_fingerprint, *captured_engine)
+                           if captured_engine is not None and boot_samples == len(pss) else None)
     result['linux_boot'] = dict(fingerprint=boot_fingerprint, samples=boot_samples,
                                 complete=boot_samples == len(pss))
     result['linux_executable'] = dict(fingerprint=executable_fingerprint, samples=executable_samples,
@@ -1038,11 +1051,16 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
         raise ValueError('at least three independent repetitions per configuration required')
     paths = baseline + candidate
     require_independent_files(paths)
-    a = [resource_stats(path, start, end, max_gap, cpu=cpu) for path in baseline]
-    b = [resource_stats(path, start, end, max_gap, cpu=cpu) for path in candidate]
+    sessions = []
+    a = [resource_stats(path, start, end, max_gap, cpu=cpu, session_out=sessions) for path in baseline]
+    b = [resource_stats(path, start, end, max_gap, cpu=cpu, session_out=sessions) for path in candidate]
+    known = [session for session in sessions if session is not None]
+    if len(set(known)) != len(known):
+        raise ValueError('duplicate engine sessions are not independent repetitions')
     linux_boot = comparable_sampling(a, b)
     metrics = resource_deltas(a, b, cpu=cpu)
-    result = dict(window_s=[start, end], max_gap_s=max_gap, linux_boot=linux_boot, baseline_samples=[r['samples'] for r in a],
+    result = dict(window_s=[start, end], max_gap_s=max_gap, linux_boot=linux_boot,
+                  engine_sessions_checked=len(known), baseline_samples=[r['samples'] for r in a],
                   candidate_samples=[r['samples'] for r in b], metrics=metrics,
                   baseline_cadence=[r['sampling_cadence'] for r in a],
                   candidate_cadence=[r['sampling_cadence'] for r in b],
