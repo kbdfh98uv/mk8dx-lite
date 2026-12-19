@@ -1,0 +1,59 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -8636,12 +8636,24 @@
+                 if (list.capacity() > 128) std::vector<Pass>{}.swap(list);
+             }
+         } recycle_passes{passes};
++        // KARTRECOMP_PASS_LOG=<n>: every n frames, the frame's render passes (target size, depth, tonemap format) and the chosen
++        // upscale point (finding where UI is drawn before it).
++        static const u64 pass_log = [] { const char* v = std::getenv("KARTRECOMP_PASS_LOG"); return v ? std::strtoull(v, nullptr, 10) : 0ull; }();
++        // KARTRECOMP_PASS_LOG_FROM=<frame>: every frame for 20 frames from that one.
++        static const u64 pass_log_from = [] { const char* v = std::getenv("KARTRECOMP_PASS_LOG_FROM"); return v ? std::strtoull(v, nullptr, 10) : 0ull; }();
++        const bool log_passes = (pass_log && frames % pass_log == 0) || (pass_log_from && frames >= pass_log_from && frames < pass_log_from + 20);
+         size_t first_depth = SIZE_MAX;
+         size_t last_depth = SIZE_MAX;
+         size_t last_any_depth = SIZE_MAX;
++        u32* draw_count = nullptr;
+         for (const FrameCommand& fc : frame.commands) {
+-            if (fc.cmd->op == Op::Draw && !passes.empty()) ++passes.back().draws;
+-            if (fc.cmd->op != Op::SetRenderTargets) continue;
++            if (fc.cmd->op != Op::SetRenderTargets) {
++                if (draw_count && fc.cmd->op == Op::Draw) {
++                    ++*draw_count;
++                    if (!log_passes) draw_count = nullptr;
++                }
++                continue;
++            }
+             const Command& c = *fc.cmd;
+             Pass p{&c, std::nullopt, c.Ex().depth.valid, false};
+             if (p.depth && first_depth == SIZE_MAX) first_depth = passes.size();
+@@ -8660,15 +8672,14 @@
+                 }
+             }
+             passes.push_back(p);
++            // Only early tonemap passes need a draw-presence bit; all other
++            // counts are diagnostic. Rebind after push, which can reallocate.
++            draw_count = (log_passes || (first_depth == SIZE_MAX && p.tonemap_format && p.key))
++                             ? &passes.back().draws : nullptr;
+         }
+         // Only depth passes into the tonemap image: no separate scene pass (menus drawing 3D straight into it) keeps the old rule.
+         if (last_depth != SIZE_MAX && passes[last_depth].tonemap_format) last_depth = last_any_depth;
+         frame_has_scene = last_depth != SIZE_MAX;
+-        // KARTRECOMP_PASS_LOG=<n>: every n frames, the frame's render passes (target size, depth, tonemap format) and the chosen
+-        // upscale point (finding where UI is drawn before it).
+-        static const u64 pass_log = [] { const char* v = std::getenv("KARTRECOMP_PASS_LOG"); return v ? std::strtoull(v, nullptr, 10) : 0ull; }();
+-        // KARTRECOMP_PASS_LOG_FROM=<frame>: every frame for 20 frames from that one.
+-        static const u64 pass_log_from = [] { const char* v = std::getenv("KARTRECOMP_PASS_LOG_FROM"); return v ? std::strtoull(v, nullptr, 10) : 0ull; }();
+         struct PassLogGuard {
+             const std::vector<Pass>* passes;
+             const Command* const* hud;
+@@ -8686,7 +8697,7 @@
+                 }
+                 LOG_INFO(Frontend, "passes frame {} (* = upscale point): {}", frame, row);
+             }
+-        } pass_log_guard{&passes, &hud_cmd, frames, (pass_log && frames % pass_log == 0) || (pass_log_from && frames >= pass_log_from && frames < pass_log_from + 20)};
++        } pass_log_guard{&passes, &hud_cmd, frames, log_passes};
+         // Split-screen: each player's view is its own scene -> tonemap cycle into the same full-size image. The upscale point
+         // takes one scene per frame (the last), which wiped the other views (only one of four drawn in 4-player). With more than
+         // one cycle the frame renders at the output size with no upscale point: correct, though without render scale or a
