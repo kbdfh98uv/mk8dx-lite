@@ -137,3 +137,9 @@ disabled or that textures appeared at the same time; check preload settings
 and visual timing separately. The frame report also counts intervals longer
 than the 30 Hz frame budget and longer than 50 ms, with the longest consecutive
 run in both frames and milliseconds. These are queue-present timings.
+
+Both elapsed and frame-aligned comparisons reject PID or process creation
+changes anywhere in a resource capture, even outside the selected window.
+When both captures record PID and creation time, two files from the same
+process lifetime are rejected. Legacy elapsed captures without these fields
+remain readable but cannot establish independent launches.

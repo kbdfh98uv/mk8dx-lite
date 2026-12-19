@@ -83,6 +83,36 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(p["baseline"]["longest_observed_slow_streak_30hz_ms"], 55)
         self.assertEqual(p["delta_candidate_minus_baseline_ms"]["longest_observed_slow_streak_30hz_ms"], 0)
 
+    def test_elapsed_pair_checks_lifetimes_with_monotonic_counters(self):
+        left = self.make(range(0, 2 * ab.NS, Q))
+        right = self.make(range(0, 2 * ab.NS, Q), ram=96)
+        birth = 1_340_000_000_000_000_000
+        for rows, created in ((left, birth), (right, birth + 100)):
+            for row in rows:
+                row.update(pid=12, process_created_filetime_ns=created)
+        self.write(self.a, left)
+        self.write(self.b, right)
+        args = (self.a, self.b, 0, 0, ab.NS, Q)
+        self.assertEqual(ab.compare(*args)["candidate"]["median_working_set_bytes"], 96 * MIB)
+
+        # A splice outside the measured window still invalidates the capture.
+        for key, value in (("pid", 13), ("pid", None), ("process_created_filetime_ns", birth)):
+            with self.subTest(key=key, value=value):
+                changed = [dict(r) for r in right]
+                if value is None:
+                    del changed[-1][key]
+                else:
+                    changed[-1][key] = value
+                self.write(self.b, changed)
+                with self.assertRaisesRegex(ValueError, "changes or is missing"):
+                    ab.compare(*args)
+
+        for row in right:
+            row["process_created_filetime_ns"] = birth
+        self.write(self.b, right)
+        with self.assertRaisesRegex(ValueError, "same process lifetime"):
+            ab.compare(*args)
+
     def test_cpu_window_boundary_and_no_completions_during_stall(self):
         a, b = self.qpc_inputs()
         cases = ((self.a, a, 12, 17 * ab.NS, 40),

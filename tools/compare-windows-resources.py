@@ -20,8 +20,21 @@ METRICS = ("median_working_set_bytes", "sampled_peak_working_set_bytes",
            "mean_cpu_cores", "page_faults_per_second")
 
 
+def process_identity(row):
+    """Legacy captures can omit identity, but reported fields must be valid."""
+    pid = row.get("pid")
+    birth = row.get("process_created_filetime_ns")
+    if "pid" in row and (type(pid) is not int or not 0 < pid <= 0xffffffff):
+        raise ValueError("invalid resource PID")
+    if "process_created_filetime_ns" in row and (
+        type(birth) is not int or not 0 < birth < 100 * 2**64 or birth % 100
+    ):
+        raise ValueError("invalid process creation time")
+    return pid, birth
+
+
 def capture_rows(path):
-    previous = None
+    previous = previous_identity = None
     with path.open(encoding="utf-8") as file:
         for i, line in enumerate(file, 1):
             try:
@@ -32,6 +45,9 @@ def capture_rows(path):
                     raise ValueError("missing or invalid resource counters")
                 if row["page_faults_total"] >= 2**32:
                     raise ValueError("invalid 32-bit page-fault counter")
+                identity = process_identity(row)
+                if previous is not None and identity != previous_identity:
+                    raise ValueError("different PID or process creation time; identity changes or is missing mid-capture")
                 if previous is not None and (
                     row["elapsed_ns"] <= previous["elapsed_ns"] or
                     any(row[k] < previous[k] for k in ("cpu_user_ns", "cpu_kernel_ns"))
@@ -39,7 +55,7 @@ def capture_rows(path):
                     raise ValueError("elapsed time or CPU counters restarted")
             except ValueError as exc:
                 raise ValueError(f"{path.name}:{i}: {exc}") from exc
-            previous = row
+            previous, previous_identity = row, identity
             yield row
 
 
@@ -182,14 +198,7 @@ def resource_origin(path, pid):
         start = stamp - r["elapsed_ns"]
         if start <= 0 or (origin is not None and origin != start):
             raise ValueError(f"{path.name}: resource QPC and elapsed clocks disagree")
-        birth = r.get("process_created_filetime_ns")
-        if "process_created_filetime_ns" in r and (
-            type(birth) is not int or not 0 < birth < 100 * 2**64 or birth % 100
-        ):
-            raise ValueError(f"{path.name}: invalid process creation time")
-        if origin is not None and created != birth:
-            raise ValueError(f"{path.name}: process creation time changes or is missing mid-capture")
-        origin, created = start, birth
+        origin, created = start, r.get("process_created_filetime_ns")
     if origin is None:
         raise ValueError(f"{path.name}: empty resource capture")
     return origin, created
@@ -242,7 +251,7 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
     return result
 
 
-def summarize(path, start, span, max_gap):
+def summarize(path, start, span, max_gap, *, include_identity=False):
     stop = start + span
     # Use only samples whose entire read lies within the chosen window.
     rows = [r for r in capture_rows(path)
@@ -278,6 +287,8 @@ def summarize(path, start, span, max_gap):
         values = [r[key] for r in rows]
         stats["median_" + key] = median(values)
         stats["sampled_peak_" + key] = max(values)
+    if include_identity:
+        stats["_identity"] = process_identity(first)
     return stats
 
 
@@ -288,8 +299,11 @@ def compare(baseline, candidate, start_a, start_b, span, gap, *, max_sampler_p95
         raise ValueError("maximum sampler p95 must be positive and finite")
     if baseline.samefile(candidate):
         raise ValueError("baseline and candidate must be independent capture files")
-    a = summarize(baseline, start_a, span, gap)
-    b = summarize(candidate, start_b, span, gap)
+    a = summarize(baseline, start_a, span, gap, include_identity=True)
+    b = summarize(candidate, start_b, span, gap, include_identity=True)
+    identity_a, identity_b = a.pop("_identity"), b.pop("_identity")
+    if None not in identity_a and identity_a == identity_b:
+        raise ValueError("baseline and candidate reuse the same process lifetime; relaunch the engine")
     if max_sampler_p95_ms is not None:
         for label, stats in (("baseline", a), ("candidate", b)):
             p95 = stats["p95_read_wall_ms"]
