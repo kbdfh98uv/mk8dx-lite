@@ -1,0 +1,62 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -12275,14 +12275,17 @@
+     // Keep this off during normal play; the file is local and contains no game assets or code.
+     std::ofstream low_spec_present_log;
+     bool low_spec_present_opened = false;
++#if defined(__linux__)
++    u64 low_spec_last_present = 0;
++#else
+     std::chrono::steady_clock::time_point low_spec_last_present{};
++#endif
+     u64 low_spec_present_rows = 0;
+     u64 low_spec_texture_batch_splits = 0;
+     u64 low_spec_texture_batch_oversized = 0;
+     void RecordLowSpecPresent(VkResult result) {
+         static const char* const path = std::getenv("KARTRECOMP_LOW_SPEC_PRESENT_CSV");
+         if (!path || !*path) return;
+-        const auto now = std::chrono::steady_clock::now();
+         if (!low_spec_present_opened) {
+             low_spec_present_opened = true;
+             low_spec_present_log.open(path, std::ios::out | std::ios::trunc);
+@@ -12296,19 +12299,30 @@
+             low_spec_last_present = {};
+             return;
+         }
++        u64 monotonic_ns = 0, pid = 0;
++#if defined(__linux__)
++        // Both the interval and the exported endpoint use the resource sampler's clock.
++        timespec stamp{};
++        if (clock_gettime(CLOCK_MONOTONIC, &stamp) != 0) {
++            low_spec_last_present = 0;
++            return;
++        }
++        const u64 now = static_cast<u64>(stamp.tv_sec) * 1'000'000'000 + stamp.tv_nsec;
++        if (now <= low_spec_last_present) {
++            low_spec_last_present = 0;
++            return;
++        }
++        if (low_spec_last_present != 0) {
++            const double ms = static_cast<double>(now - low_spec_last_present) / 1'000'000.0;
++            monotonic_ns = now;
++            pid = static_cast<u64>(getpid());
++#else
++        const auto now = std::chrono::steady_clock::now();
+         if (low_spec_last_present.time_since_epoch().count() != 0) {
+             const double ms = std::chrono::duration<double, std::milli>(now - low_spec_last_present).count();
++#endif
+             const u64 capacity = ring_size / kFlights;
+             const u64 used = ring_head - flight * capacity;
+-            u64 monotonic_ns = 0, pid = 0;
+-#if defined(__linux__)
+-            // A shared timebase with the Linux resource sampler, not scanout.
+-            timespec stamp{};
+-            if (clock_gettime(CLOCK_MONOTONIC, &stamp) == 0) {
+-                monotonic_ns = static_cast<u64>(stamp.tv_sec) * 1'000'000'000 + stamp.tv_nsec;
+-                pid = static_cast<u64>(getpid());
+-            }
+-#endif
+             low_spec_present_log << fmt::format("{},{:.6f},{},{},{},{},{},{},{},{},{},{}\n",
+                                                 frames, ms, used, capacity, ring_overflows, monotonic_ns, pid, TextureBatchMiB(),
+                                                 low_spec_texture_batch_splits, low_spec_texture_batch_oversized,

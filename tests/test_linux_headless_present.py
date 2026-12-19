@@ -36,6 +36,7 @@ an instrumented renderer during software Vulkan presentation. Inputs are
 synthetic and do not exercise any game textures or race.
 """
 import csv
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -405,6 +406,11 @@ def main(build):
             rows = list(csv.DictReader(f))
         assert [int(r["frame"]) for r in rows] == list(range(1, 8)), "missing or failed present intervals"
         assert all(int(r["ring_overflows"]) == 0 for r in rows)
+        stamps = [int(r["monotonic_ns"]) for r in rows]
+        assert all(stamp > 0 for stamp in stamps)
+        assert all(int(r["pid"]) > 0 and r["pid"] == rows[0]["pid"] for r in rows)
+        for start, end, row in zip(stamps, stamps[1:], rows[1:]):
+            assert end > start and Decimal(row["interval_ms"]) * 1_000_000 == end - start, row
         frames = sorted(tmp.rglob("shot_*_ov_*.ppm"))
         assert len(frames) == 8, "missing swapchain images"
         images = []
