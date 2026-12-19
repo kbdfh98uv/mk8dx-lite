@@ -1,0 +1,59 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4779,6 +4779,10 @@
+         std::span<const u64> program = persistent_state.program;
+         std::span<const u32> attribs = persistent_state.attribs;
+         std::span<const u32> streams = persistent_state.streams;
++        // No entries are inserted or erased during the walk. Reuse even
++        // failed lookups until the graphics stages or unsigned outputs change.
++        const ProgramEntry* prebuild_program = nullptr;
++        std::optional<u32> prebuild_program_mask;
+         PrebuildTopologyMemo checked_topologies;
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+@@ -4797,6 +4801,7 @@
+                     continue;
+                 }
+                 program = bound;
++                prebuild_program_mask.reset();
+                 break;
+             }
+             case Op::BindVertexAttribs:
+@@ -4856,15 +4861,19 @@
+                 if (!checked_topologies.First(raw_topology)) continue;
+                 const auto topology = MapTopology(raw_topology);
+                 if (!topology) continue;
+-                auto lookup = program;
+-                if (st.uint_output_mask) {
+-                    ExtendIntegerProgramKey(program_key, program, st.uint_output_mask);
+-                    lookup = program_key;
++                if (prebuild_program_mask != st.uint_output_mask) {
++                    auto lookup = program;
++                    if (st.uint_output_mask) {
++                        ExtendIntegerProgramKey(program_key, program, st.uint_output_mask);
++                        lookup = program_key;
++                    }
++                    const auto it = programs.find(lookup);
++                    prebuild_program = it == programs.end() ? nullptr : &it->second;
++                    prebuild_program_mask = st.uint_output_mask;
+                 }
+-                const auto it = programs.find(lookup);
+-                if (it == programs.end() || !it->second.ok || it->second.unsupported_resources) continue;
+-                const auto& layout = CachedVertexLayout(it->second.stages.front(), attribs, streams);
+-                PipelineKeyInto(key, it->second, st, *topology, layout.attrs, layout.binds);
++                if (!prebuild_program || !prebuild_program->ok || prebuild_program->unsupported_resources) continue;
++                const auto& layout = CachedVertexLayout(prebuild_program->stages.front(), attribs, streams);
++                PipelineKeyInto(key, *prebuild_program, st, *topology, layout.attrs, layout.binds);
+                 if (pipelines.contains(key)) continue;
+                 if (no_parallel) {
+                     serial_miss = true;
+@@ -4876,7 +4885,7 @@
+                 if (!inserted) continue;
+                 // Only misses own vertex descriptions. Stream indices are needed
+                 // for Draw's buffer binding, not for pipeline creation.
+-                jobs.push_back({&pending->second, &it->second,
++                jobs.push_back({&pending->second, prebuild_program,
+                                 PipelineState{st, queued_colors.Keep(st.colors),
+                                               queued_formats.Keep(st.color_formats)}, *topology,
+                                 queued_attrs.Keep(layout.attrs), queued_binds.Keep(layout.binds)});
