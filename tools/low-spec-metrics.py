@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import statistics
 import shutil
+import sys
 import time
 
 
@@ -752,6 +753,15 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                     if line_number > 1 and identity != captured_engine:
                         raise ValueError('engine session changed or is missing within the capture')
                     captured_engine = identity
+                if 'sampler_sleep_s' in row:
+                    sleep = row['sampler_sleep_s']
+                    if type(sleep) not in (int, float) or not 0 < sleep <= sys.float_info.max:
+                        raise ValueError('invalid sampler sleep interval')
+                    sleeps.add(sleep)
+                    if len(sleeps) > 1:
+                        raise ValueError('sampler sleep interval changes within the capture')
+                else:
+                    missing_sleep = True
                 if not start <= t < end:
                     continue
                 sample_starts += 1
@@ -777,15 +787,6 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                     raise ValueError('gap in capture window')
                 if pss:
                     sample_gaps.append(t - covered_until)
-                if 'sampler_sleep_s' in row:
-                    sleep = row['sampler_sleep_s']
-                    if type(sleep) not in (int, float) or not math.isfinite(sleep) or sleep <= 0:
-                        raise ValueError('invalid sampler sleep interval')
-                    sleeps.add(sleep)
-                    if len(sleeps) > 1:
-                        raise ValueError('sampler sleep interval changes inside the capture window')
-                else:
-                    missing_sleep = True
                 boot = row.get('linux_boot_fingerprint')
                 if boot is not None:
                     if not isinstance(boot, str) or not re.fullmatch(r'[0-9a-f]{64}', boot):
@@ -958,7 +959,7 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                              for key, initial, final in zip(counters, first, last)}
             result[field]['sampled_s'] = end_t - start_t
     if sleeps and missing_sleep:
-        raise ValueError(f'{path}: incomplete sampler sleep metadata inside the capture window')
+        raise ValueError(f'{path}: incomplete sampler sleep metadata within the capture')
     if session_out is not None:
         session_out.append((boot_fingerprint, *captured_engine)
                            if captured_engine is not None and boot_samples == len(pss) else None)

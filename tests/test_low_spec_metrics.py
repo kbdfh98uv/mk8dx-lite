@@ -507,22 +507,37 @@ class MetricsTests(unittest.TestCase):
                 row.pop('sampler_sleep_s', None)
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
 
-    def test_timeline_reports_requested_and_observed_cadence_in_window(self):
+    def test_timeline_reports_capture_setting_and_observed_cadence_in_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             present, resources = self.matched_capture(Path(tmp), 0, fast=False)
             usage = metrics.timeline(present, resources, 10, 210, .75)['resources']
             self.assertIsNone(usage['sampling_cadence']['requested_sleep_s'])
-            self.write_sampler_sleep(resources, [99] + [.25]*8 + [99, 99])
+            self.write_sampler_sleep(resources, [.25]*11)
             cadence = metrics.timeline(present, resources, 10, 210, .75)['resources']['sampling_cadence']
             self.assertEqual(cadence['requested_sleep_s'], .25)
             self.assertAlmostEqual(cadence['observed_median_gap_s'], .5)
             self.assertAlmostEqual(cadence['observed_max_gap_s'], .5)
-            for values, error in (([.25, .25, .5] + [.25]*8, 'changes inside'),
+            for values, error in (([.25, .25, .5] + [.25]*8, 'changes within'),
                                   ([.25, .25, None] + [.25]*8, 'incomplete'),
                                   ([.25, .25, False] + [.25]*8, 'invalid sampler sleep')):
                 self.write_sampler_sleep(resources, values)
                 with self.assertRaisesRegex(ValueError, error):
                     metrics.timeline(present, resources, 10, 210, .75)
+
+    def test_window_does_not_hide_invalid_capture_sleep_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present, resources = self.matched_capture(Path(tmp), 0, fast=False)
+            for index in (0, 10):  # Before and after the selected markers.
+                for value, error in ((.5, 'changes within'), (None, 'incomplete'),
+                                     (False, 'invalid sampler sleep'),
+                                     (float('inf'), 'invalid sampler sleep'),
+                                     (10**400, 'invalid sampler sleep')):
+                    with self.subTest(index=index, value=value):
+                        values = [.25]*11
+                        values[index] = value
+                        self.write_sampler_sleep(resources, values)
+                        with self.assertRaisesRegex(ValueError, error):
+                            metrics.timeline(present, resources, 10, 210, .75)
 
     def test_joint_comparison_reports_boot_coverage_and_rejects_a_reboot(self):
         with tempfile.TemporaryDirectory() as tmp:
