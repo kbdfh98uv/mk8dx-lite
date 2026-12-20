@@ -1,0 +1,42 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -8779,7 +8779,8 @@
+             ss_desc = passes[last_depth].cmd->Ex().colors[0];
+             ss_key = *passes[last_depth].key;
+         }
+-        std::optional<ImageKey> t;
++        // Pass keys are stable after collecting the frame; borrow the current candidate.
++        const ImageKey* t = nullptr;
+         size_t t_index = 0;
+         // UI composited into the final image: the end-of-Grand-Prix screen draws the results board into the final image BEFORE
+         // the 3D, tonemaps the 3D (trophy) into an image of its own, then composites that into the final image. There only the 3D
+@@ -8847,7 +8848,7 @@
+         // without depth into the candidate's image.
+         for (size_t i = last_depth + 1; i < passes.size(); ++i) {
+             const Pass& p = passes[i];
+-            if (t && p.key == t) {
++            if (t && p.key && *p.key == *t) {
+                 if (p.depth) continue;
+                 hud_cmd = p.cmd;
+                 tm_desc = passes[t_index].cmd->Ex().colors[0];
+@@ -8856,7 +8857,7 @@
+                 return;
+             }
+             if (p.tonemap_format && p.key) {
+-                t = p.key;
++                t = &*p.key;
+                 t_index = i;
+             }
+         }
+@@ -8865,8 +8866,9 @@
+             if (frame.present.valid && frame.present.width != 0) {
+                 if (const auto info = MapFormat(frame.present.format)) present_key = key_of(frame.present, *info);
+             }
++            if (!present_key) return;
+             for (size_t i = t_index + 1; i < passes.size(); ++i) {
+-                if (passes[i].key && passes[i].key == present_key) {
++                if (passes[i].key == present_key) {
+                     hud_cmd = passes[i].cmd;
+                     tm_desc = passes[t_index].cmd->Ex().colors[0];
+                     tm_cmd = passes[t_index].cmd;
