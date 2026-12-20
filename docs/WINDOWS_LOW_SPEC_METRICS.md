@@ -76,7 +76,11 @@ The tool excludes reads crossing a selected boundary from resource peaks. A wrap
 page-fault counter yields no fault-rate comparison. Both comparison modes
 report `p95_read_wall_ms` for samples fully inside each window. Optional
 `--max-sampler-p95-ms` rejects the pair when either run exceeds the chosen
-budget. The separate `boundary_read_overhead` section counts reads crossing the
+budget. `sampler_complete_read_cost` reports total read wall and CPU time,
+95th-percentile read CPU time, and read CPU as mean cores over the whole matched
+window (0.03 means 3% of one core). These are measured read costs only: they
+exclude serialization, sleeps and partial reads, and are not engine CPU time
+or a pass/fail criterion. The separate `boundary_read_overhead` section counts reads crossing the
 start or end and reports their total and largest overlap in milliseconds, clipped
 to the selected window. Those reads do not enter the p95 gate or resource peaks.
 This is the wall cost of reading resource counters, not the

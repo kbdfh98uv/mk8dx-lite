@@ -356,7 +356,10 @@ def summarize(path, start, span, max_gap, *, include_identity=False, anchor=None
     faults = [r["page_faults_total"] for r in rows]
     wrapped = any(b < a for a, b in zip(faults, faults[1:]))
     read_wall = sorted(r["read_wall_ns"] for r in rows)
-    p95 = read_wall[(95 * len(read_wall) + 99) // 100 - 1]
+    read_cpu = sorted(r["read_cpu_ns"] for r in rows)
+    rank95 = (95 * len(rows) + 99) // 100 - 1
+    p95 = read_wall[rank95]
+    total_read_cpu = sum(read_cpu)
     stats = {
         "start_s": start / NS, "end_s": stop / NS,
         "samples": len(rows), "observed_span_s": dt / NS,
@@ -367,7 +370,13 @@ def summarize(path, start, span, max_gap, *, include_identity=False, anchor=None
         "median_interval_s": median(gaps) / NS, "max_coverage_gap_s": maximum / NS,
         "median_read_wall_ms": median(read_wall) / 1e6,
         "p95_read_wall_ms": p95 / 1e6,
-        "median_read_cpu_ms": median(r["read_cpu_ns"] for r in rows) / 1e6,
+        "median_read_cpu_ms": median(read_cpu) / 1e6,
+        "sampler_complete_read_cost": {
+            "wall_total_ms": sum(read_wall) / 1e6,
+            "cpu_total_ms": total_read_cpu / 1e6,
+            "cpu_p95_ms": read_cpu[rank95] / 1e6,
+            "cpu_mean_cores_over_window": total_read_cpu / span,
+        },
         "boundary_read_overhead": {
             "samples": boundary_count,
             "overlap_ms": boundary_wall / 1e6,

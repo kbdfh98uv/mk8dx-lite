@@ -589,6 +589,29 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(r["sampled_peak_working_set_bytes"], 128 * MIB)
         self.assertEqual(r["median_read_cpu_ms"], 5)
 
+    def test_sampler_complete_cost_exposes_cpu_bursts_with_same_median(self):
+        for path, burst in ((self.a, False), (self.b, True)):
+            rows = self.make(range(0, ab.NS + 1, Q), read=10_000_000)
+            rows[0]["elapsed_ns"] = 5_000_000
+            # A high CPU cost outside the complete-read window cannot skew it.
+            rows[0]["read_cpu_ns"] = rows[-1]["read_cpu_ns"] = 10_000_000
+            if burst:
+                rows[2].update(read_wall_ns=40_000_000, read_cpu_ns=20_000_000)
+            self.write(path, rows)
+        span = ab.NS - 1
+        report = ab.compare(self.a, self.b, 1, 1, span, 3 * Q)
+        a, b = report["baseline"], report["candidate"]
+        self.assertEqual(a["median_read_cpu_ms"], b["median_read_cpu_ms"])
+        self.assertEqual(a["sampler_complete_read_cost"], {
+            "wall_total_ms": 30, "cpu_total_ms": 15, "cpu_p95_ms": 5,
+            "cpu_mean_cores_over_window": 15_000_000 / span,
+        })
+        self.assertEqual(b["sampler_complete_read_cost"], {
+            "wall_total_ms": 60, "cpu_total_ms": 30, "cpu_p95_ms": 20,
+            "cpu_mean_cores_over_window": 30_000_000 / span,
+        })
+        self.assertEqual(b["boundary_read_overhead"]["samples"], 2)
+
     def test_boundary_overhead_excludes_reads_that_only_touch_window(self):
         rows = self.make([9, 20, 50, 80, 101], read=2)
         self.write(self.a, rows)
