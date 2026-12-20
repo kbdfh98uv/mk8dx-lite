@@ -720,6 +720,40 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(at_markers['boundary_read_overhead'],
                              dict(samples=0, overlap_ms=0, max_overlap_ms=0))
 
+    def test_exact_sleep_excess_excludes_previous_read_cost_and_boundary_reads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pairs = [self.matched_capture(root, i, fast=False) for i in range(6)]
+            present, resources = pairs[0]
+            rows = [json.loads(line) for line in resources.read_text().splitlines()]
+            for i, row in enumerate(rows):
+                row['sampler_sleep_s'] = .25
+                cost = {0: 250, 3: 220, 8: 201}.get(i, 100)
+                row['sample_end_monotonic_ns'] = row['monotonic_ns'] + cost * 1_000_000
+            def save():
+                resources.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            save()
+            report = metrics.timeline(present, resources, 10, 210, .75)['resources']
+            excess = report['sampling_sleep_excess']
+            self.assertEqual(excess['intervals'], 6)
+            for key in ('median_ms', 'p95_ms', 'max_ms'):
+                self.assertAlmostEqual(excess[key], 150)
+            # Compare matched sleep configurations; legacy samples cannot
+            # report excess without exact read endpoints.
+            for _, path in pairs[1:]:
+                legacy = [json.loads(line) for line in path.read_text().splitlines()]
+                for row in legacy:
+                    row['sampler_sleep_s'] = .25
+                path.write_text(''.join(json.dumps(row) + '\n' for row in legacy))
+            ab = metrics.compare_timeline(pairs[:3], pairs[3:], 10, 210, .75)
+            self.assertEqual(ab['runs']['baseline'][0]['sampling_sleep_excess'], excess)
+            self.assertIsNone(ab['runs']['candidate'][0]['sampling_sleep_excess'])
+            for row in rows:
+                del row['sampler_sleep_s']
+            save()
+            no_sleep = metrics.timeline(present, resources, 10, 210, .75)['resources']
+            self.assertIsNone(no_sleep['sampling_sleep_excess'])
+
     @staticmethod
     def write_host_swap(path, values):
         rows = [json.loads(line) for line in path.read_text().splitlines()]

@@ -670,6 +670,8 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     composition_at_peak = None
     peak_pss_for_composition = -1
     sample_gaps = []
+    sleep_gap_excess_ms = []
+    last_complete_read_end = None
     sample_starts = boundary_samples_skipped = 0
     boundary_reads = boundary_overlap_ns = boundary_peak_ns = 0
     exact_capture = False
@@ -787,6 +789,13 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                     raise ValueError('gap in capture window')
                 if pss:
                     sample_gaps.append(t - covered_until)
+                if exact_read and 'sampler_sleep_s' in row:
+                    if last_complete_read_end is not None:
+                        # Relative sleeping: remove the previous read duration
+                        # and requested sleep, not a fixed-grid slot estimate.
+                        sleep_gap_excess_ms.append(
+                            ((stamp - last_complete_read_end) / 1e9 - sleep) * 1000)
+                    last_complete_read_end = read_end
                 boot = row.get('linux_boot_fingerprint')
                 if boot is not None:
                     if not isinstance(boot, str) or not re.fullmatch(r'[0-9a-f]{64}', boot):
@@ -970,6 +979,13 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     result['sampling_cadence'] = dict(requested_sleep_s=next(iter(sleeps), None),
                                       observed_median_gap_s=statistics.median(sample_gaps),
                                       observed_max_gap_s=max(sample_gaps))
+    result['sampling_sleep_excess'] = None
+    if sleep_gap_excess_ms:
+        ranked = sorted(sleep_gap_excess_ms)
+        result['sampling_sleep_excess'] = dict(intervals=len(ranked),
+                                               median_ms=statistics.median(ranked),
+                                               p95_ms=ranked[math.ceil(.95 * len(ranked)) - 1],
+                                               max_ms=ranked[-1])
     if len(sample_ms) == sample_starts:
         ranked = sorted(sample_ms)
         result['sampler'] = dict(median_ms=statistics.median(ranked),
@@ -1217,6 +1233,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                                 boundary_samples_skipped=run['resources']['boundary_samples_skipped'],
                                 boundary_read_overhead=run['resources']['boundary_read_overhead'],
                                 sampling_cadence=run['resources']['sampling_cadence'],
+                                sampling_sleep_excess=run['resources']['sampling_sleep_excess'],
                                 sampler=run['resources']['sampler'],
                                 sampler_cpu=run['resources']['sampler_cpu'],
                                 pss_composition=run['resources']['pss_composition'],

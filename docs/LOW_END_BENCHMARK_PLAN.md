@@ -313,6 +313,13 @@ Legacy reads without duration are assigned to
 the window by start time. Do not compare a faster-sampled peak to a slower-sampled one. The report shows the requested sampler sleep interval
 and the median/maximum observed gap between samples within each window.
 `--interval` is a sleep after a sample, not a guarantee of exact spacing.
+`sampling_sleep_excess` reports the median, p95 and maximum of
+`next_read_start - previous_read_end - requested_sleep` in milliseconds, using
+only intervals between complete reads in the selected window. It is signed:
+negative values indicate shorter intervals than the recorded sleep, and positive
+values can include logging and scheduling time, not just scheduler latency.
+It is null without exact read endpoints or sleep metadata, and does not affect
+acceptance.
 Both RAM-only and timeline A/B reject different recorded sleep intervals.
 Legacy captures show an unknown requested interval; check their observed gaps
 and recapture before drawing conclusions about peak RAM if cadence is uncertain.
