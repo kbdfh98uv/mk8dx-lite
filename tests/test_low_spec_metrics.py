@@ -672,6 +672,39 @@ class MetricsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'exact resource read timing changes'):
                 analyze()
 
+    def test_exact_boundary_overhead_is_separate_from_peaks_and_sampler_cost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pairs = [self.matched_capture(root, i, fast=False) for i in range(6)]
+            present, resources = pairs[0]
+            legacy = metrics.timeline(present, resources, 10, 210, .75)['resources']
+            self.assertIsNone(legacy['boundary_read_overhead'])
+            rows = [json.loads(line) for line in resources.read_text().splitlines()]
+            for row in rows:
+                row['sample_end_monotonic_ns'] = row['monotonic_ns'] + 4_000_000
+            # Carry-in is not in the sampler gate; the finish-straddling
+            # read is charged in full there, and neither can set a RAM peak.
+            for index, cost in ((0, 250_000_000), (8, 201_000_000)):
+                rows[index]['sample_end_monotonic_ns'] = rows[index]['monotonic_ns'] + cost
+                rows[index]['memory']['pss_kib'] = 90_000
+            def save():
+                resources.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            save()
+            exact = metrics.timeline(present, resources, 10, 210, .75)['resources']
+            expected = dict(samples=2, overlap_ms=250, max_overlap_ms=200)
+            self.assertEqual(exact['boundary_read_overhead'], expected)
+            self.assertEqual(exact['sampler']['p95_ms'], 201)
+            self.assertEqual(exact['peak_pss_kib'], 3_000)
+            ab = metrics.compare_timeline(pairs[:3], pairs[3:], 10, 210, .75)
+            self.assertEqual(ab['runs']['baseline'][0]['boundary_read_overhead'], expected)
+            self.assertIsNone(ab['runs']['candidate'][0]['boundary_read_overhead'])
+            rows[0]['sample_end_monotonic_ns'] = rows[0]['monotonic_ns'] + 200_000_000
+            rows[8]['sample_end_monotonic_ns'] = rows[8]['monotonic_ns'] + 200_000_000
+            save()
+            at_markers = metrics.timeline(present, resources, 10, 210, .75)['resources']
+            self.assertEqual(at_markers['boundary_read_overhead'],
+                             dict(samples=0, overlap_ms=0, max_overlap_ms=0))
+
     @staticmethod
     def write_host_swap(path, values):
         rows = [json.loads(line) for line in path.read_text().splitlines()]

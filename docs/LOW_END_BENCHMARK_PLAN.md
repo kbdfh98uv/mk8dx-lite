@@ -305,7 +305,11 @@ is small. A window needs at
 least three complete samples. A read with a known duration that ends after the
 window does not contribute to RAM, CPU or GPU figures; it still contributes to
 the sampler overhead check. The report counts these reads separately as
-`boundary_samples_skipped`. Legacy reads without duration are assigned to
+`boundary_samples_skipped`. Exact frame-aligned captures also report
+`boundary_read_overhead`: count, total time and the longest overlap of reads
+crossing either marker, clipped to the matched window. This is separate from
+RAM peaks and the p95 gate, and is null without exact frame-aligned read timing.
+Legacy reads without duration are assigned to
 the window by start time. Do not compare a faster-sampled peak to a slower-sampled one. The report shows the requested sampler sleep interval
 and the median/maximum observed gap between samples within each window.
 `--interval` is a sleep after a sample, not a guarantee of exact spacing.

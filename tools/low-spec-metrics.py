@@ -670,6 +670,8 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     peak_pss_for_composition = -1
     sample_gaps = []
     sample_starts = boundary_samples_skipped = 0
+    boundary_reads = boundary_overlap_ns = boundary_peak_ns = 0
+    exact_capture = False
     sleeps = set()
     missing_sleep = False
     previous, covered_until = None, start
@@ -731,6 +733,12 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                     if row['engine_cpu']['pid'] != pid:
                         raise ValueError('present log and resource capture have different engine PIDs')
                     t = (stamp - origin) / 1_000_000_000
+                    if exact_read and (stamp < origin or read_end > finish):
+                        overlap = min(read_end, finish) - max(stamp, origin)
+                        if overlap > 0:
+                            boundary_reads += 1
+                            boundary_overlap_ns += overlap
+                            boundary_peak_ns = max(boundary_peak_ns, overlap)
                 if previous is not None and t <= previous:
                     raise ValueError('timestamps must be strictly increasing')
                 previous = t
@@ -921,6 +929,10 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     result = dict(samples=len(pss), boundary_samples_skipped=boundary_samples_skipped,
                   median_pss_kib=statistics.median(pss), peak_pss_kib=max(pss),
                   peak_swap_pss_kib=max(swap), min_host_available_kib=min(available))
+    result['boundary_read_overhead'] = (
+        dict(samples=boundary_reads, overlap_ms=boundary_overlap_ns / 1e6,
+             max_overlap_ms=boundary_peak_ns / 1e6)
+        if exact_capture and frame_clock is not None else None)
     result['pss_composition'] = None
     if components_peak is not None:
         result['pss_composition'] = dict(at_total_peak_kib=composition_at_peak,
@@ -1202,6 +1214,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, drm_engi
                                 resource_window_s=run['resource_window_s'],
                                 resource_samples=run['resources']['samples'],
                                 boundary_samples_skipped=run['resources']['boundary_samples_skipped'],
+                                boundary_read_overhead=run['resources']['boundary_read_overhead'],
                                 sampling_cadence=run['resources']['sampling_cadence'],
                                 sampler=run['resources']['sampler'],
                                 sampler_cpu=run['resources']['sampler_cpu'],
