@@ -1,0 +1,36 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -8701,9 +8701,9 @@
+         // temporal upscaler (those would need a history per view).
+         {
+             int cycles = 0;
+-            bool depth_since = false, one_target = true;
++            bool depth_since = false;
+             const Pass* last_scene = nullptr;
+-            std::optional<ImageKey> view_target;
++            const ImageKey* view_target = nullptr;
+             for (const Pass& p : passes) {
+                 if (p.depth) {
+                     depth_since = true;
+@@ -8713,13 +8713,17 @@
+                     // A view renders its scene into its own image (at least ~half the width: icons and portraits are not views)
+                     // and tonemaps it into the shared full-size image; a depth-tested pass drawing into that image itself (3D
+                     // parts of a menu) is not another view. Every view targets the same image.
+-                    if (view_target && *view_target != *p.key) one_target = false;
+-                    view_target = p.key;
++                    // A second output permanently disqualifies the split-screen case.
++                    // Ignore later passes; the ordinary upscale scan still sees all of them.
++                    if (view_target && *view_target != *p.key) {
++                        cycles = 1;
++                        break;
++                    }
++                    if (!view_target) view_target = &*p.key;
+                     ++cycles;
+                     depth_since = false;
+                 }
+             }
+-            if (!one_target) cycles = 1;
+             if (cycles > 1) {
+                 // How many views each split-screen frame draws (the game may draw half of them per frame).
+                 static std::array<uint32_t, 5> view_counts{};
