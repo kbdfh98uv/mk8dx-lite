@@ -50,7 +50,7 @@ def sample_bounds(row):
 
 
 def capture_rows(path):
-    previous = previous_identity = prior_end = None
+    previous = previous_identity = previous_interval = prior_end = None
     with path.open(encoding="utf-8") as file:
         for i, line in enumerate(file, 1):
             try:
@@ -61,6 +61,11 @@ def capture_rows(path):
                     raise ValueError("missing or invalid resource counters")
                 if row["page_faults_total"] >= 2**32:
                     raise ValueError("invalid 32-bit page-fault counter")
+                interval = row.get("sampler_interval_ns")
+                if "sampler_interval_ns" in row and (type(interval) is not int or not 0 < interval <= 60 * NS):
+                    raise ValueError("invalid requested sampler interval")
+                if previous is not None and previous_interval != interval:
+                    raise ValueError("requested sampler interval changes or is missing mid-capture")
                 identity = process_identity(row)
                 if previous is not None and identity != previous_identity:
                     raise ValueError("different PID or process creation time; identity changes or is missing mid-capture")
@@ -77,7 +82,7 @@ def capture_rows(path):
                 prior_end = end
             except ValueError as exc:
                 raise ValueError(f"{path.name}:{i}: {exc}") from exc
-            previous, previous_identity = row, identity
+            previous, previous_identity, previous_interval = row, identity, interval
             yield row
 
 
@@ -345,6 +350,7 @@ def summarize(path, start, span, max_gap, *, include_identity=False, anchor=None
     stats = {
         "start_s": start / NS, "end_s": stop / NS,
         "samples": len(rows), "observed_span_s": dt / NS,
+        "requested_interval_ns": first.get("sampler_interval_ns"),
         "median_interval_s": median(gaps) / NS, "max_coverage_gap_s": maximum / NS,
         "median_read_wall_ms": median(read_wall) / 1e6,
         "p95_read_wall_ms": p95 / 1e6,
@@ -395,6 +401,9 @@ def compare_windows(baseline, candidate, start_a, start_b, span, gap, *,
             p95 = stats["p95_read_wall_ms"]
             if p95 > max_sampler_p95_ms:
                 raise ValueError(f"{label} sampler p95 {p95:g} ms exceeds {max_sampler_p95_ms:g} ms")
+    interval_a, interval_b = a["requested_interval_ns"], b["requested_interval_ns"]
+    if interval_a is not None and interval_b is not None and interval_a != interval_b:
+        raise ValueError("requested capture intervals differ; use the same --interval")
     lo, hi = sorted((a["median_interval_s"], b["median_interval_s"]))
     if hi > 1.25 * lo:
         raise ValueError("capture cadences differ by more than 25%; use comparable sampling")

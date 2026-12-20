@@ -656,6 +656,43 @@ class ResourcePairTests(unittest.TestCase):
         r = ab.compare(self.a, self.b, 0, 0, ab.NS, 3 * Q)
         self.assertIsNone(r["delta_candidate_minus_baseline"]["page_faults_per_second"])
 
+    def test_configured_cadence_rejects_different_intervals_with_equal_observed_gaps(self):
+        a, b = self.qpc_inputs()
+        candidate = list(ab.capture_rows(self.b))
+        baseline = list(ab.capture_rows(self.a))
+        def save(rows, path, interval):
+            self.write(path, [dict(row, sampler_interval_ns=interval) for row in rows])
+        save(baseline, self.a, Q)
+        save(candidate, self.b, Q // 2)  # same observed gaps after missing every other slot
+        calls = (
+            lambda: ab.compare(self.a, self.b, Q, 3*Q, ab.NS, Q),
+            lambda: ab.compare_present(self.a, self.b, a, b, 40, 90, ab.NS, Q),
+        )
+        for compare in calls:
+            with self.assertRaisesRegex(ValueError, "requested capture intervals differ"):
+                compare()
+        save(candidate, self.b, Q)
+        result = calls[1]()
+        self.assertEqual([result[k]["requested_interval_ns"] for k in ("baseline", "candidate")], [Q, Q])
+        self.write(self.b, candidate)  # historical captures have unknown requested cadence
+        self.assertIsNone(calls[1]()["candidate"]["requested_interval_ns"])
+
+    def test_interval_metadata_validates_entire_capture(self):
+        a, b = self.qpc_inputs()
+        rows = [dict(row, sampler_interval_ns=Q) for row in ab.capture_rows(self.b)]
+        for value, error in (
+            (None, "invalid"), (True, "invalid"), (0, "invalid"),
+            (60 * ab.NS + 1, "invalid"), (Q + 1, "changes"),
+        ):
+            with self.subTest(value=value):
+                self.write(self.b, rows[:-1] + [dict(rows[-1], sampler_interval_ns=value)])
+                with self.assertRaisesRegex(ValueError, error):
+                    ab.compare_present(self.a, self.b, a, b, 40, 90, ab.NS, Q)
+        rows[-1].pop("sampler_interval_ns")
+        self.write(self.b, rows)
+        with self.assertRaisesRegex(ValueError, "missing mid-capture"):
+            ab.compare_present(self.a, self.b, a, b, 40, 90, ab.NS, Q)
+
     def test_reject_hardlink_and_unmatched_cadence(self):
         self.write(self.a, self.make(range(0, ab.NS + 1, Q)))
         # samefile() also works for a symlink/hardlink to the baseline.

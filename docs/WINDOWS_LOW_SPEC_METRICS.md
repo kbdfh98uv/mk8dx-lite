@@ -64,9 +64,11 @@ private commit, sampled peak private commit, average CPU cores over the
 observed interval, and page faults per second. Deltas are candidate minus
 baseline. The process-lifetime memory peak is deliberately not used as
 a segment peak. The tool rejects weak coverage, restarts/counter resets,
-the same file twice or observed median sample intervals differing by more
-than 25%, and
-drops samples whose read overlaps a selected boundary. A wrapped
+the same file twice, different requested intervals when both are known, or
+observed median intervals differing by more than 25%. The report records
+`requested_interval_ns` separately; it is null for older captures. The
+requested interval is the grid spacing, not proof that no slots were missed.
+The tool excludes reads crossing a selected boundary from resource peaks. A wrapped
 page-fault counter yields no fault-rate comparison. Both comparison modes
 report `p95_read_wall_ms` for samples fully inside each window. Optional
 `--max-sampler-p95-ms` rejects the pair when either run exceeds the chosen

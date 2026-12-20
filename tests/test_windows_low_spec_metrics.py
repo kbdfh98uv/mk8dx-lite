@@ -41,6 +41,7 @@ class CaptureTests(unittest.TestCase):
         rows = self.run_capture(source, FakeClock())
         self.assertEqual([r["elapsed_ns"] for r in rows], [0, 250_000_000, 500_000_000, 750_000_000])
         self.assertEqual(rows[0]["schema"], "windows-process-resources-v1")
+        self.assertEqual([r["sampler_interval_ns"] for r in rows], [250_000_000] * 4)
         self.assertEqual(rows[0]["private_commit_bytes"], 32768)
         self.assertEqual(rows[0]["working_set_bytes"], 16384)
         self.assertNotIn("swap_kib", rows[0])

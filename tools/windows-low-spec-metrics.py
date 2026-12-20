@@ -141,6 +141,7 @@ def capture(process, output, duration_ns, interval_ns, *, clock=time.perf_counte
         row.update({
             "schema": "windows-process-resources-v1",
             "elapsed_ns": midpoint - started,
+            "sampler_interval_ns": interval_ns,
             "read_wall_ns": end - begin,
             "read_cpu_ns": cpu_end - cpu_begin,
         })
