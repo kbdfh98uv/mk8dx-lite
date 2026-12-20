@@ -70,7 +70,10 @@ drops samples whose read overlaps a selected boundary. A wrapped
 page-fault counter yields no fault-rate comparison. Both comparison modes
 report `p95_read_wall_ms` for samples fully inside each window. Optional
 `--max-sampler-p95-ms` rejects the pair when either run exceeds the chosen
-budget. This is the wall cost of reading resource counters, not the
+budget. The separate `boundary_read_overhead` section counts reads crossing the
+start or end and reports their total and largest overlap in milliseconds, clipped
+to the selected window. Those reads do not enter the p95 gate or resource peaks.
+This is the wall cost of reading resource counters, not the
 sampler's impact on game frame times, and excludes JSON writes.
 
 Compare several interleaved runs of the same build, machine and course.

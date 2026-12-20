@@ -300,6 +300,7 @@ def summarize(path, start, span, max_gap, *, include_identity=False, anchor=None
     # Validate the clock and select samples from the same read of the capture.
     # Keep only samples whose entire resource read lies within the window.
     rows = []
+    boundary_count = boundary_wall = boundary_peak = 0
     for row in capture_rows(path):
         if anchor is not None:
             pid, first_present = anchor
@@ -319,6 +320,12 @@ def summarize(path, start, span, max_gap, *, include_identity=False, anchor=None
         begin, end = sample_bounds(row)
         if start <= begin and end <= stop:
             rows.append(row)
+        else:
+            overlap = min(stop, end) - max(start, begin)
+            if overlap > 0:
+                boundary_count += 1
+                boundary_wall += overlap
+                boundary_peak = max(boundary_peak, overlap)
     if anchor is not None and origin is None:
         raise ValueError(f"{path.name}: empty resource capture")
     if len(rows) < 3:
@@ -342,6 +349,11 @@ def summarize(path, start, span, max_gap, *, include_identity=False, anchor=None
         "median_read_wall_ms": median(read_wall) / 1e6,
         "p95_read_wall_ms": p95 / 1e6,
         "median_read_cpu_ms": median(r["read_cpu_ns"] for r in rows) / 1e6,
+        "boundary_read_overhead": {
+            "samples": boundary_count,
+            "overlap_ms": boundary_wall / 1e6,
+            "max_overlap_ms": boundary_peak / 1e6,
+        },
         "cpu_sampled_elapsed_range_ns": [ticks[0], ticks[-1]],
         "cpu_sampled_ns": cpu,
         "mean_cpu_cores": round(cpu / dt, 6),

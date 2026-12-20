@@ -201,6 +201,10 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(r["baseline"]["p95_read_wall_ms"], 4)
         self.assertEqual(r["candidate"]["median_read_wall_ms"], 4)
         self.assertEqual(r["candidate"]["p95_read_wall_ms"], 9)
+        self.assertEqual(r["baseline"]["boundary_read_overhead"],
+                         {"samples": 2, "overlap_ms": 4, "max_overlap_ms": 2})
+        self.assertEqual(r["candidate"]["boundary_read_overhead"],
+                         {"samples": 2, "overlap_ms": 202, "max_overlap_ms": 200})
         with self.assertRaisesRegex(ValueError, "candidate sampler p95 9 ms exceeds 8 ms"):
             ab.compare_present(*args, max_sampler_p95_ms=8)
         cmd = [sys.executable, SCRIPT, self.a, self.b, "--baseline-start", ".25",
@@ -584,6 +588,14 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(r["samples"], 3)
         self.assertEqual(r["sampled_peak_working_set_bytes"], 128 * MIB)
         self.assertEqual(r["median_read_cpu_ms"], 5)
+
+    def test_boundary_overhead_excludes_reads_that_only_touch_window(self):
+        rows = self.make([9, 20, 50, 80, 101], read=2)
+        self.write(self.a, rows)
+        report = ab.summarize(self.a, 10, 90, 40)
+        self.assertEqual(report["samples"], 3)
+        self.assertEqual(report["boundary_read_overhead"],
+                         {"samples": 0, "overlap_ms": 0, "max_overlap_ms": 0})
 
     def test_floored_midpoint_keeps_exact_odd_read_at_start(self):
         rows = self.make([1, 100, 199])
