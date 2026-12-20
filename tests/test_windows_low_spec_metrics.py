@@ -123,6 +123,23 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(row["cpu_user_ns"], 3500)
         self.assertEqual(row["page_faults_total"], 33)
 
+    def test_reused_read_arguments_still_report_fresh_values(self):
+        self.api.GetProcessTimes.return_value = True
+
+        def get_memory(handle, pointer, size):
+            pointer._obj.working_set += 4
+            return True
+
+        self.api.K32GetProcessMemoryInfo.side_effect = get_memory
+        with metrics.Process(8, self.api) as process:
+            process.times[0].low = 1
+            self.assertEqual(process.read()["working_set_bytes"], 4)
+            self.assertEqual(process.read()["working_set_bytes"], 8)
+        for method in (self.api.GetProcessTimes, self.api.K32GetProcessMemoryInfo):
+            first, second = method.call_args_list
+            for a, b in zip(first.args[1:], second.args[1:]):
+                self.assertIs(a, b)
+
     def test_malformed_or_denied_sample_is_not_zero(self):
         self.api.GetProcessTimes.return_value = True
         self.api.K32GetProcessMemoryInfo.return_value = False
@@ -166,6 +183,8 @@ class QpcTests(unittest.TestCase):
         self.assertEqual(clock(), 8_000_000_000_003 * 1_000_000_000 // frequency)
         self.assertEqual(clock(), 8_000_000_000_004 * 1_000_000_000 // frequency)
         api.QueryPerformanceFrequency.assert_called_once()
+        first, second = api.QueryPerformanceCounter.call_args_list
+        self.assertIs(first.args[0], second.args[0])
 
     def test_failed_or_invalid_clock_is_not_published(self):
         api = Mock()

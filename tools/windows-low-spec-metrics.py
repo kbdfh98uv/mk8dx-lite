@@ -52,9 +52,10 @@ class QpcClock:
             raise OSError("Windows performance counter frequency is invalid")
         self.frequency = value.value
         self.ticks = C.c_int64()
+        self._ticks_arg = C.byref(self.ticks)
 
     def __call__(self):
-        if not self.counter(C.byref(self.ticks)):
+        if not self.counter(self._ticks_arg):
             raise C.WinError()
         if self.ticks.value <= 0:
             raise OSError("Windows performance counter is invalid")
@@ -80,6 +81,9 @@ class Process:
             raise C.WinError()
         self.memory = MemoryCounters(size=C.sizeof(MemoryCounters))
         self.times = tuple(FileTime() for _ in range(4))
+        # The backing objects live as long as this sampler; reuse their argument wrappers.
+        self._time_args = (self.handle, *(C.byref(value) for value in self.times))
+        self._memory_args = (self.handle, C.byref(self.memory), self.memory.size)
 
     def __enter__(self):
         return self
@@ -98,12 +102,12 @@ class Process:
             return None
         # A retained handle fixes identity even if the PID is later reused.
         m = self.memory
-        if not self.api.GetProcessTimes(self.handle, *(C.byref(value) for value in self.times)):
+        if not self.api.GetProcessTimes(*self._time_args):
             error = C.WinError()
             if self.exited():
                 return None
             raise error
-        if not self.api.K32GetProcessMemoryInfo(self.handle, C.byref(m), m.size):
+        if not self.api.K32GetProcessMemoryInfo(*self._memory_args):
             error = C.WinError()
             if self.exited():
                 return None
