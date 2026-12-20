@@ -68,6 +68,10 @@ the same file twice, different requested intervals when both are known, or
 observed median intervals differing by more than 25%. The report records
 `requested_interval_ns` separately; it is null for older captures. The
 requested interval is the grid spacing, not proof that no slots were missed.
+`sampling_grid` reports empty slots and the longest consecutive run of empty
+slots between the first and last complete reads in each window. It bins by
+read start, not midpoint, and stays null for older captures. It does not count
+unobserved leading or trailing slots or change the cadence acceptance check.
 The tool excludes reads crossing a selected boundary from resource peaks. A wrapped
 page-fault counter yields no fault-rate comparison. Both comparison modes
 report `p95_read_wall_ms` for samples fully inside each window. Optional

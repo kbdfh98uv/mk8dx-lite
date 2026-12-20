@@ -306,6 +306,8 @@ def summarize(path, start, span, max_gap, *, include_identity=False, anchor=None
     # Keep only samples whose entire resource read lies within the window.
     rows = []
     boundary_count = boundary_wall = boundary_peak = 0
+    previous_slot = None
+    empty_slots = longest_empty_run = 0
     for row in capture_rows(path):
         if anchor is not None:
             pid, first_present = anchor
@@ -325,6 +327,14 @@ def summarize(path, start, span, max_gap, *, include_identity=False, anchor=None
         begin, end = sample_bounds(row)
         if start <= begin and end <= stop:
             rows.append(row)
+            if (interval := row.get("sampler_interval_ns")) is not None:
+                # The midpoint can lie in a later slot than the actual read start.
+                slot = begin // interval
+                if previous_slot is not None:
+                    missed = max(0, slot - previous_slot - 1)
+                    empty_slots += missed
+                    longest_empty_run = max(longest_empty_run, missed)
+                previous_slot = slot
         else:
             overlap = min(stop, end) - max(start, begin)
             if overlap > 0:
@@ -351,6 +361,9 @@ def summarize(path, start, span, max_gap, *, include_identity=False, anchor=None
         "start_s": start / NS, "end_s": stop / NS,
         "samples": len(rows), "observed_span_s": dt / NS,
         "requested_interval_ns": first.get("sampler_interval_ns"),
+        "sampling_grid": None if previous_slot is None else {
+            "empty_slots": empty_slots, "longest_empty_run": longest_empty_run,
+        },
         "median_interval_s": median(gaps) / NS, "max_coverage_gap_s": maximum / NS,
         "median_read_wall_ms": median(read_wall) / 1e6,
         "p95_read_wall_ms": p95 / 1e6,

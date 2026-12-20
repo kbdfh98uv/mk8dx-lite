@@ -675,7 +675,29 @@ class ResourcePairTests(unittest.TestCase):
         result = calls[1]()
         self.assertEqual([result[k]["requested_interval_ns"] for k in ("baseline", "candidate")], [Q, Q])
         self.write(self.b, candidate)  # historical captures have unknown requested cadence
-        self.assertIsNone(calls[1]()["candidate"]["requested_interval_ns"])
+        self.assertEqual(result["baseline"]["sampling_grid"], dict(empty_slots=0, longest_empty_run=0))
+        legacy = calls[1]()["candidate"]
+        self.assertIsNone(legacy["requested_interval_ns"])
+        self.assertIsNone(legacy["sampling_grid"])
+
+    def test_sampling_grid_distinguishes_gaps_with_the_same_median(self):
+        for path, slots in ((self.a, range(9)), (self.b, (0, 1, 2, 5, 6, 7, 8))):
+            # Both complete captures span the same interval; A/B medians match.
+            rows = self.make((i * Q + 2 for i in slots), read=5)
+            self.write(path, [dict(row, sampler_interval_ns=Q) for row in rows])
+        report = ab.compare(self.a, self.b, 0, 0, 9 * Q, 3 * Q)
+        a, b = report["baseline"], report["candidate"]
+        self.assertEqual(a["median_interval_s"], b["median_interval_s"])
+        self.assertEqual(b["sampling_grid"], dict(empty_slots=2, longest_empty_run=2))
+        self.assertEqual(a["sampling_grid"], dict(empty_slots=0, longest_empty_run=0))
+
+    def test_sampling_grid_uses_complete_read_starts_not_midpoints(self):
+        # The first read straddles a slot boundary but belongs to slot zero.
+        rows = self.make((Q + 3, 2 * Q + 29, 3 * Q + 29, 5 * Q), read=26)
+        self.write(self.a, [dict(row, sampler_interval_ns=Q) for row in rows])
+        summary = ab.summarize(self.a, Q - 10, 4 * Q + 10, 2 * Q)
+        self.assertEqual(summary["samples"], 3)
+        self.assertEqual(summary["sampling_grid"], dict(empty_slots=1, longest_empty_run=1))
 
     def test_interval_metadata_validates_entire_capture(self):
         a, b = self.qpc_inputs()
