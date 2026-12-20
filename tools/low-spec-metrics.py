@@ -223,7 +223,8 @@ def process_stat(pid, proc):
     """Return starttime, user/system ticks and minor/major faults, excluding children."""
     try:
         # Field 22 (starttime) is at offset 19 after the command field.
-        tail = (proc / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
+        # Later stat fields are not needed for the per-sample identity or counters.
+        tail = (proc / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split(None, 20)
         if tail[0] in ('Z', 'X'):
             return None
         # starttime, utime, stime, minflt, majflt; no child counters.

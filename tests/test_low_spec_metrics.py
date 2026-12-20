@@ -154,6 +154,21 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(result['swap_used_kib'], 300)
             self.assertEqual(result['pswpout_pages'], 9)
 
+    def test_process_stat_only_reads_through_start_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            path = proc / '15'
+            path.mkdir()
+            stat = path / 'stat'
+            fields = ['S', *map(str, range(4, 23))]
+            for suffix in ('', ' 0 0 ignored trailing fields', '\t\n'):
+                stat.write_text('15 (renderer) (worker)) ' + '\t'.join(fields) + suffix)
+                self.assertEqual(metrics.process_stat(15, proc), (22, 14, 15, 10, 12))
+            for changed in (['Z', *fields[1:]], ['X', *fields[1:]], fields[:-1],
+                            [*fields[:-1], 'invalid']):
+                stat.write_text('15 (renderer) ' + ' '.join(changed))
+                self.assertIsNone(metrics.process_stat(15, proc))
+
     def test_descendant_scan_ignores_unused_stat_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
