@@ -154,6 +154,26 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(result['swap_used_kib'], 300)
             self.assertEqual(result['pswpout_pages'], 9)
 
+    def test_descendant_scan_ignores_unused_stat_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for pid, stat in {
+                10: '10 (root (worker)) S 0',
+                11: '11 (child) with parens)\tR\t10\t' + '0 ' * 49,
+                12: '12 (child no suffix) S 11',
+                13: '13 no closing delimiter S 10',
+                14: '14 (truncated) S',
+                15: '15 (invalid parent) S not-an-integer',
+                16: '16 (unrelated) S 0',
+                17: None,
+            }.items():
+                entry = root / str(pid)
+                entry.mkdir()
+                if stat is not None:
+                    (entry / 'stat').write_text(stat)
+            self.assertEqual(metrics.descendants(10, root), {10, 11, 12})
+            self.assertEqual(metrics.descendants(16, root), {16})
+
     def test_vmstat_swap_reads_only_exact_counters(self):
         vmstat = ('nr_free_pages 123\npswpin_aux 999\n'
                   '  pswpout\t987654321098\nfuture_counter multiple values\npswpin 0')

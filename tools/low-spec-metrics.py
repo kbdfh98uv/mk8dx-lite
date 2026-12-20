@@ -108,7 +108,7 @@ def descendants(root, proc):
             continue
         try:
             # stat comm may contain spaces and parentheses; the last ')' ends it.
-            tail = (p / 'stat').read_text().rsplit(')', 1)[1].split()
+            tail = (p / 'stat').read_text().rsplit(')', 1)[1].split(None, 2)
             parents.setdefault(int(tail[1]), []).append(int(p.name))
         except (OSError, ValueError, IndexError):
             continue
