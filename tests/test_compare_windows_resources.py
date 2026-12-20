@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/compare-windows-resources.py"
 spec = importlib.util.spec_from_file_location("win_ab", SCRIPT)
@@ -401,6 +402,20 @@ class ResourcePairTests(unittest.TestCase):
         self.assertEqual(frames["intervals"], 3)
         self.assertEqual(frames["trailing_partial_interval"]["ending_frame"], 44)
         self.assertEqual(frames["texture_batch"]["counter_deltas"]["texture_batch_splits"], 9)
+
+    def test_qpc_validates_and_summarizes_each_capture_once(self):
+        a, b = self.qpc_inputs()
+        with patch.object(ab, "capture_rows", wraps=ab.capture_rows) as capture:
+            report = ab.compare_present(self.a, self.b, a, b, 40, 90, ab.NS, 3*Q)
+        self.assertEqual([call.args[0] for call in capture.call_args_list], [self.a, self.b])
+        self.assertEqual(report["baseline"]["start_s"], 0.25)
+        self.assertEqual(report["candidate"]["start_s"], 0.75)
+        # Keep validating the origin even after the selected resource window.
+        rows = list(ab.capture_rows(self.b))
+        rows[-1]["monotonic_ns"] += 1
+        self.write(self.b, rows)
+        with self.assertRaisesRegex(ValueError, "clocks disagree"):
+            ab.compare_present(self.a, self.b, a, b, 40, 90, ab.NS, 3*Q)
 
     def test_qpc_rejects_wrong_process_clock_and_shifted_timestamp(self):
         a, b = self.qpc_inputs()

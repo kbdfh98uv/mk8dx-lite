@@ -254,23 +254,6 @@ def present_window(path, first_frame, span, *, texture_budget=None, completions=
     raise ValueError(f"{path.name}: selected start frame or end coverage is missing")
 
 
-def resource_origin(path, pid):
-    origin = None
-    created = None
-    for r in capture_rows(path):
-        stamp = r.get("monotonic_ns")
-        if (r.get("clock") != "windows-qpc" or type(r.get("pid")) is not int
-                or r["pid"] != pid or type(stamp) is not int or stamp <= 0):
-            raise ValueError(f"{path.name}: resource trace has a different PID or no Windows QPC stamp")
-        start = stamp - r["elapsed_ns"]
-        if start <= 0 or (origin is not None and origin != start):
-            raise ValueError(f"{path.name}: resource QPC and elapsed clocks disagree")
-        origin, created = start, r.get("process_created_filetime_ns")
-    if origin is None:
-        raise ValueError(f"{path.name}: empty resource capture")
-    return origin, created
-
-
 def compare_present(baseline, candidate, present_a, present_b, first_a, first_b, span, gap,
                     *, texture_batch_ab=False, max_sampler_p95_ms=None):
     if present_a.samefile(present_b):
@@ -280,17 +263,9 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
         present_a, first_a, span, texture_budget=0 if texture_batch_ab else None, completions=completions_a)
     pid_b, stamp_b, frames_b = present_window(
         present_b, first_b, span, texture_budget=32 if texture_batch_ab else None, completions=completions_b)
-    origin_a, created_a = resource_origin(baseline, pid_a)
-    origin_b, created_b = resource_origin(candidate, pid_b)
-    have_lifetimes = created_a is not None and created_b is not None
-    if have_lifetimes and (pid_a, created_a) == (pid_b, created_b):
-        raise ValueError("baseline and candidate reuse the same process lifetime; relaunch the engine")
-    start_a = stamp_a - origin_a
-    start_b = stamp_b - origin_b
-    if min(start_a, start_b) < 0:
-        raise ValueError("start the resource sampler before the selected first frame")
-    result = compare(baseline, candidate, start_a, start_b, span, gap,
-                     max_sampler_p95_ms=max_sampler_p95_ms)
+    result, (origin_a, origin_b), have_lifetimes = compare_windows(
+        baseline, candidate, None, None, span, gap,
+        anchors=((pid_a, stamp_a), (pid_b, stamp_b)), max_sampler_p95_ms=max_sampler_p95_ms)
     for label, origin, completions in (("baseline", origin_a, completions_a),
                                         ("candidate", origin_b, completions_b)):
         usage = result[label]
@@ -319,14 +294,33 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
     return result
 
 
-def summarize(path, start, span, max_gap, *, include_identity=False):
-    stop = start + span
-    # Use only samples whose entire read lies within the chosen window.
+def summarize(path, start, span, max_gap, *, include_identity=False, anchor=None):
+    origin = None
+    stop = start + span if anchor is None else None
+    # Validate the clock and select samples from the same read of the capture.
+    # Keep only samples whose entire resource read lies within the window.
     rows = []
     for row in capture_rows(path):
+        if anchor is not None:
+            pid, first_present = anchor
+            stamp = row.get("monotonic_ns")
+            if (row.get("clock") != "windows-qpc" or row.get("pid") != pid
+                    or type(stamp) is not int or stamp <= 0):
+                raise ValueError(f"{path.name}: resource trace has a different PID or no Windows QPC stamp")
+            row_origin = stamp - row["elapsed_ns"]
+            if row_origin <= 0 or (origin is not None and origin != row_origin):
+                raise ValueError(f"{path.name}: resource QPC and elapsed clocks disagree")
+            if origin is None:
+                origin = row_origin
+                start = first_present - origin
+                if start < 0:
+                    raise ValueError("start the resource sampler before the selected first frame")
+                stop = start + span
         begin, end = sample_bounds(row)
         if start <= begin and end <= stop:
             rows.append(row)
+    if anchor is not None and origin is None:
+        raise ValueError(f"{path.name}: empty resource capture")
     if len(rows) < 3:
         raise ValueError(f"{path.name}: matched window has fewer than three samples")
     ticks = [r["elapsed_ns"] for r in rows]
@@ -359,20 +353,30 @@ def summarize(path, start, span, max_gap, *, include_identity=False):
         stats["sampled_peak_" + key] = max(values)
     if include_identity:
         stats["_identity"] = process_identity(first)
+        stats["_clock_origin_ns"] = origin
     return stats
 
 
 def compare(baseline, candidate, start_a, start_b, span, gap, *, max_sampler_p95_ms=None):
+    result, _, _ = compare_windows(baseline, candidate, start_a, start_b, span, gap,
+                                   max_sampler_p95_ms=max_sampler_p95_ms)
+    return result
+
+
+def compare_windows(baseline, candidate, start_a, start_b, span, gap, *,
+                    anchors=(None, None), max_sampler_p95_ms=None):
     if max_sampler_p95_ms is not None and (
         not math.isfinite(max_sampler_p95_ms) or max_sampler_p95_ms <= 0
     ):
         raise ValueError("maximum sampler p95 must be positive and finite")
     if baseline.samefile(candidate):
         raise ValueError("baseline and candidate must be independent capture files")
-    a = summarize(baseline, start_a, span, gap, include_identity=True)
-    b = summarize(candidate, start_b, span, gap, include_identity=True)
+    a = summarize(baseline, start_a, span, gap, include_identity=True, anchor=anchors[0])
+    b = summarize(candidate, start_b, span, gap, include_identity=True, anchor=anchors[1])
+    origins = a.pop("_clock_origin_ns"), b.pop("_clock_origin_ns")
     identity_a, identity_b = a.pop("_identity"), b.pop("_identity")
-    if None not in identity_a and identity_a == identity_b:
+    have_lifetimes = None not in identity_a and None not in identity_b
+    if have_lifetimes and identity_a == identity_b:
         raise ValueError("baseline and candidate reuse the same process lifetime; relaunch the engine")
     if max_sampler_p95_ms is not None:
         for label, stats in (("baseline", a), ("candidate", b)):
@@ -386,7 +390,7 @@ def compare(baseline, candidate, start_a, start_b, span, gap, *, max_sampler_p95
             "delta_candidate_minus_baseline": {
                 k: None if a[k] is None or b[k] is None else round(b[k] - a[k], 6)
                 for k in METRICS
-            }}
+            }}, origins, have_lifetimes
 
 
 def seconds(value):
