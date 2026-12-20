@@ -263,9 +263,10 @@ def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
             if current_executable is not None and current_executable != executable:
                 raise ValueError('engine executable changed during capture; start capture after engine launch')
             sample_cpu_ns = time.process_time_ns() - cpu_start_ns
-            end = time.monotonic()
-            row = dict(elapsed_s=round(begin-started, 3), sample_ms=round((end-begin)*1000, 3),
-                       monotonic_ns=monotonic_ns, sample_cpu_ns=sample_cpu_ns,
+            read_end_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+            row = dict(elapsed_s=round(begin-started, 3), sample_ms=round((read_end_ns-monotonic_ns)/1e6, 3),
+                       monotonic_ns=monotonic_ns, sample_end_monotonic_ns=read_end_ns,
+                       sample_cpu_ns=sample_cpu_ns,
                        sampler_sleep_s=interval, memory=memory, gpu=gpu, host_swap=host_swap,
                        linux_boot_fingerprint=boot_fingerprint,
                        linux_executable_fingerprint=executable_fingerprint if current_executable else None,
@@ -660,6 +661,7 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     sleeps = set()
     missing_sleep = False
     previous, covered_until = None, start
+    prior_read_end = None
     cpu_identity = captured_engine = None
     first_cpu = last_cpu = None
     first_cpu_stamp = last_cpu_stamp = None
@@ -690,13 +692,28 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
         for line_number, line in enumerate(stream, 1):
             try:
                 row = json.loads(line, object_pairs_hook=unique_telemetry_fields)
+                if not isinstance(row, dict):
+                    raise ValueError('expected resource sample object')
+                exact_read = 'sample_end_monotonic_ns' in row
+                stamp = row.get('monotonic_ns')
+                read_end = row.get('sample_end_monotonic_ns')
+                if line_number == 1:
+                    exact_capture = exact_read
+                elif exact_read != exact_capture:
+                    raise ValueError('exact resource read timing changes within the capture')
+                if exact_read:
+                    if (type(stamp) is not int or type(read_end) is not int
+                            or not 0 < stamp <= read_end <= (1 << 63) - 1):
+                        raise ValueError('invalid exact resource read timing')
+                    if prior_read_end is not None and stamp < prior_read_end:
+                        raise ValueError('overlapping resource read intervals')
+                    prior_read_end = read_end
                 if frame_clock is None:
                     t = row['elapsed_s']
                     if type(t) not in (int, float) or not math.isfinite(t) or t < 0:
                         raise ValueError('invalid elapsed_s')
                 else:
-                    pid, origin = frame_clock
-                    stamp = row.get('monotonic_ns')
+                    pid, origin, finish = frame_clock
                     if type(stamp) is not int or stamp <= 0:
                         raise ValueError('resource log has no Linux monotonic timestamp')
                     if row['engine_cpu']['pid'] != pid:
@@ -723,14 +740,17 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                     if type(cpu_ns) is not int or not 0 <= cpu_ns <= (1 << 63) - 1:
                         raise ValueError('invalid sampler CPU duration')
                     sample_cpu_ns.append(cpu_ns)
-                if 'sample_ms' in row:
-                    cost = row['sample_ms']
+                if exact_read or 'sample_ms' in row:
+                    cost = (read_end - stamp) / 1e6 if exact_read else row['sample_ms']
                     if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
                         raise ValueError('invalid sampler duration')
-                    # The overhead gate still sees this read, but a read that
-                    # straddles the end cannot contribute RAM/CPU/DRM values.
+                    # Include straddling reads in the overhead gate, but never
+                    # in the resource totals. Frame-aligned captures with exact
+                    # endpoints do not need a tolerance for rounded legacy costs.
                     sample_ms.append(cost)
-                    if t + cost / 1000 > end + 1e-9:  # tolerate float rounding at the marker
+                    straddles = (read_end > finish if exact_read and frame_clock is not None
+                                 else t + cost / 1000 > end + 1e-9)
+                    if straddles:
                         boundary_samples_skipped += 1
                         continue
                 if t - covered_until > max_gap:
@@ -982,7 +1002,7 @@ def timeline(present, resources, first, last, max_gap, *, drm=None, drm_engine=N
         raise ValueError('need more than one frame and at least three resource samples in the selected window')
     # Sample intervals are much slower than individual presents. Do not label
     # samples as per-frame or infer values between observations.
-    usage = resource_stats(resources, 0, span, max_gap, cpu=True, frame_clock=(frames['pid'], begin),
+    usage = resource_stats(resources, 0, span, max_gap, cpu=True, frame_clock=(frames['pid'], begin, end),
                            drm=drm, drm_engine=drm_engine)
     cpu_begin, cpu_end = usage['engine_cpu_sampled_range_ns']
     # Count completions, not estimated FPS times the sample span. An exact

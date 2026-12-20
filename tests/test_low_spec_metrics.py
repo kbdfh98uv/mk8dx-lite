@@ -177,13 +177,15 @@ class MetricsTests(unittest.TestCase):
             output = proc / 'capture.jsonl'
             with patch.object(metrics, 'linux_boot_fingerprint', return_value='a' * 64) as boot, \
                  patch.object(metrics, 'descendants', wraps=metrics.descendants) as scan, \
-                 patch.object(metrics.time, 'monotonic', side_effect=[0, .1, .105, 1.1]), \
+                 patch.object(metrics.time, 'monotonic', side_effect=[0, .1, 1.1]), \
+                 patch.object(metrics.time, 'clock_gettime_ns', side_effect=[100_000_000, 105_000_000]), \
                  patch.object(metrics.time, 'process_time_ns', side_effect=[500, 700_500]):
                 self.assertEqual(metrics.capture_resources(10, output, 1, 1, proc), 1)
             scan.assert_called_once_with(10, proc)
             boot.assert_called_once_with(proc)
             row = json.loads(output.read_text())
             self.assertEqual((row['elapsed_s'], row['sample_ms']), (.1, 5))
+            self.assertEqual(row['sample_end_monotonic_ns'] - row['monotonic_ns'], 5_000_000)
             self.assertEqual(row['sampler_sleep_s'], 1)
             self.assertEqual(row['linux_boot_fingerprint'], 'a' * 64)
             self.assertEqual(row['sample_cpu_ns'], 700_000)
@@ -631,6 +633,35 @@ class MetricsTests(unittest.TestCase):
             at_finish = metrics.timeline(present, resources, 10, 210, .75)['resources']
             self.assertEqual(at_finish['boundary_samples_skipped'], 0)
             self.assertEqual(at_finish['peak_pss_kib'], 9000)
+
+    def test_exact_resource_read_end_matches_marker_without_rounding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present, resources = self.matched_capture(Path(tmp), 0, fast=False)
+            self.write_sampler_cost(resources, [4]*8 + [200, 4, 4])
+            rows = [json.loads(line) for line in resources.read_text().splitlines()]
+            for row in rows:
+                row['sample_end_monotonic_ns'] = row['monotonic_ns'] + round(row['sample_ms'] * 1e6)
+            rows[8]['memory']['pss_kib'] = 9000
+            def analyze():
+                resources.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                return metrics.timeline(present, resources, 10, 210, .75)['resources']
+            exact = rows[8]['sample_end_monotonic_ns']
+            self.assertEqual(analyze()['peak_pss_kib'], 9000)
+            rows[8]['sample_end_monotonic_ns'] = exact + 1
+            result = analyze()
+            self.assertEqual(result['boundary_samples_skipped'], 1)
+            self.assertEqual(result['peak_pss_kib'], 3000)
+            for value, reason in (
+                (True, 'invalid exact resource read timing'),
+                (rows[8]['monotonic_ns'] - 1, 'invalid exact resource read timing'),
+                (rows[9]['monotonic_ns'] + 1, 'overlapping resource read intervals'),
+            ):
+                rows[8]['sample_end_monotonic_ns'] = value
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, reason):
+                    analyze()
+            del rows[8]['sample_end_monotonic_ns']
+            with self.assertRaisesRegex(ValueError, 'exact resource read timing changes'):
+                analyze()
 
     @staticmethod
     def write_host_swap(path, values):
