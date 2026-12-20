@@ -20,18 +20,21 @@ import time
 PRESENT_CLOCK_SKEW_MS = 5
 
 
-def fields(path):
+def fields(path, wanted):
     result = {}
     for line in path.read_text().splitlines():
         key, sep, value = line.partition(':')
-        if sep and value.strip().split() and value.strip().split()[0].isdigit():
-            result[key] = int(value.strip().split()[0])
+        if not sep or key not in wanted:
+            continue
+        parts = value.split(None, 1)
+        if parts and parts[0].isdigit():
+            result[key] = int(parts[0])
     return result
 
 
 def preflight(profile, proc=Path('/proc')):
     """Read-only host snapshot for the default single-filesystem XDG profile."""
-    memory = fields(proc / 'meminfo')
+    memory = fields(proc / 'meminfo', PREFLIGHT_MEM_FIELDS)
     available = memory['MemAvailable']
     total = memory['MemTotal']
     # The current native builder admits one worker at 2 GiB of available RAM.
@@ -132,16 +135,19 @@ def swap_page_counts(vmstat):
 
 
 PSS_KINDS = {'anon': 'Pss_Anon', 'file': 'Pss_File', 'shmem': 'Pss_Shmem'}
+SAMPLE_MEM_FIELDS = frozenset(('MemAvailable', 'SwapTotal', 'SwapFree'))
+PREFLIGHT_MEM_FIELDS = SAMPLE_MEM_FIELDS | {'MemTotal'}
+ROLLUP_FIELDS = frozenset(('Pss', 'SwapPss', *PSS_KINDS.values()))
 
 
 def sample(root, proc=Path('/proc'), *, pids=None):
-    memory = fields(proc / 'meminfo')
+    memory = fields(proc / 'meminfo', SAMPLE_MEM_FIELDS)
     swap_in, swap_out = swap_page_counts((proc / 'vmstat').read_text())
     pss = swap_pss = count = missing = 0
     components = dict.fromkeys(PSS_KINDS, 0)
     for pid in descendants(root, proc) if pids is None else pids:
         try:
-            m = fields(proc / str(pid) / 'smaps_rollup')
+            m = fields(proc / str(pid) / 'smaps_rollup', ROLLUP_FIELDS)
             if 'Pss' not in m or 'SwapPss' not in m:
                 missing += 1
                 continue

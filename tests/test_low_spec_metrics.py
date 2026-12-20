@@ -19,6 +19,18 @@ spec.loader.exec_module(metrics)
 
 
 class MetricsTests(unittest.TestCase):
+    def test_proc_memory_fields_only_parse_requested_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'meminfo'
+            path.write_text('MemAvailable:\t321 kB\nSwapTotal: 800 kB\n'
+                            'SwapFree: -10 kB\nMemTotal: 777 kB\n'
+                            'MemAvailable: unavailable\nMemAvailable: 310 kB\n'
+                            'Unused: ' + '9' * 5000 + ' kB\n')
+            self.assertEqual(metrics.fields(path, metrics.SAMPLE_MEM_FIELDS),
+                             dict(MemAvailable=310, SwapTotal=800))
+            self.assertEqual(metrics.fields(path, metrics.PREFLIGHT_MEM_FIELDS),
+                             dict(MemAvailable=310, SwapTotal=800, MemTotal=777))
+
     def test_swap_context_separates_capacity_occupancy_and_zram_allocation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
