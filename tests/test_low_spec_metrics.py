@@ -1606,7 +1606,10 @@ class MetricsTests(unittest.TestCase):
             drm(2, 5, '0000:00:02.0', 8, 101)
             drm(2, 6, '0000:00:03.0', 8, 300)
             drm(3, 7, '0000:00:02.0', 9, 500)
-            (root / '1/fdinfo/8').write_text('pos: 0\n')
+            for fd in range(20, 276):
+                (root / f'1/fdinfo/{fd}').write_text('pos: 0\nflags: 02004002\nmnt_id: 19\nino: 7\n')
+            # A DRM-looking value is not a DRM key.
+            (root / '1/fdinfo/8').write_text('pos: 0\nname: drm-driver: i915\n')
             (root / '2/fdinfo/9').write_text('drm-driver: i915\n')
             (root / 'pressure').mkdir()
             (root / 'pressure/memory').write_text('some avg10=1.00 total=1000\n')

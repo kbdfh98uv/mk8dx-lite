@@ -186,6 +186,10 @@ def gpu_sample(root, proc=Path('/proc'), *, pids=None):
             except OSError:
                 unreadable += 1
                 continue
+            # Pipes, sockets, and other ordinary fdinfo entries have no DRM fields.
+            # Avoid splitting lines on the overwhelmingly common negative path.
+            if 'drm-' not in raw:
+                continue
             drm = {}
             for line in raw.splitlines():
                 key, sep, value = line.partition(':')
