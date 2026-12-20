@@ -1,0 +1,50 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -8615,6 +8615,14 @@
+     };
+     std::vector<UpscalePass> upscale_pass_scratch;
+ 
++    static bool DumpMultiTonemapEnabled() {
++        static const bool enabled = [] {
++            const char* v = std::getenv("KARTRECOMP_DUMP_MULTI_TONEMAP");
++            return v && *v == '1';
++        }();
++        return enabled;
++    }
++
+     /// Where the HUD starts: the 3D scene ends with a tonemap pass writing an RGB10A2 full-size image T, and the HUD is
+     /// the next pass that draws into T again (or, with no HUD, the pass that reads T into the window image).
+     void FindUpscalePoint(const Frame& frame) {
+@@ -8801,14 +8809,17 @@
+         }
+         // Screens that tonemap into two different images after the scene (end of a Grand Prix): KARTRECOMP_DUMP_MULTI_TONEMAP=1
+         // dumps two of their frames (pass by pass) for debugging.
+-        {
+-            std::optional<ImageKey> first_t;
++        if (DumpMultiTonemapEnabled()) {
++            const ImageKey* first_t = nullptr;
+             multi_tonemap_frame = false;
+             for (size_t i = last_depth + 1; i < passes.size(); ++i) {
+                 const Pass& p = passes[i];
+                 if (!p.tonemap_format || !p.key || !p.depth) continue;
+-                if (!first_t) first_t = p.key;
+-                else if (*first_t != *p.key) multi_tonemap_frame = true;
++                if (!first_t) first_t = &*p.key;
++                else if (*first_t != *p.key) {
++                    multi_tonemap_frame = true;
++                    break;
++                }
+             }
+         }
+         // The tonemap candidate is the latest tonemap-format pass into a new image (the end-of-Grand-Prix screen tonemaps into
+@@ -11522,8 +11533,7 @@
+                 const char* v = std::getenv("KARTRECOMP_NATIVE_DUMP_AFTER");
+                 return v ? std::strtoull(v, nullptr, 10) : 0ull;
+             }();
+-            static const bool dump_multi = [] { const char* v = std::getenv("KARTRECOMP_DUMP_MULTI_TONEMAP"); return v && *v == '1'; }();
+-            if (dump_multi && multi_tonemap_frame && dumps_done < 2 && frames >= next_multi_dump) {
++            if (DumpMultiTonemapEnabled() && multi_tonemap_frame && dumps_done < 2 && frames >= next_multi_dump) {
+                 dump_frame = true;
+                 next_multi_dump = frames + 300;
+             }
