@@ -118,12 +118,24 @@ def descendants(root, proc):
     return seen
 
 
+# Look for the two swap counters without tokenizing unrelated vmstat lines.
+VMSTAT_SWAP_LINES = re.compile(r'^[ \t]*(?:pswpin|pswpout)(?=[ \t]|$)[^\n]*', re.MULTILINE)
+
+
+def swap_page_counts(vmstat):
+    counters = {}
+    for match in VMSTAT_SWAP_LINES.finditer(vmstat):
+        key, value = match[0].split()
+        counters[key] = int(value)
+    return counters['pswpin'], counters['pswpout']
+
+
 PSS_KINDS = {'anon': 'Pss_Anon', 'file': 'Pss_File', 'shmem': 'Pss_Shmem'}
 
 
 def sample(root, proc=Path('/proc'), *, pids=None):
     memory = fields(proc / 'meminfo')
-    vm = dict(line.split() for line in (proc / 'vmstat').read_text().splitlines())
+    swap_in, swap_out = swap_page_counts((proc / 'vmstat').read_text())
     pss = swap_pss = count = missing = 0
     components = dict.fromkeys(PSS_KINDS, 0)
     for pid in descendants(root, proc) if pids is None else pids:
@@ -147,7 +159,7 @@ def sample(root, proc=Path('/proc'), *, pids=None):
                 pss_components_kib=components if count and not missing else None,
                 mem_available_kib=memory['MemAvailable'],
                 swap_used_kib=memory['SwapTotal'] - memory['SwapFree'],
-                pswpin_pages=int(vm['pswpin']), pswpout_pages=int(vm['pswpout']))
+                pswpin_pages=swap_in, pswpout_pages=swap_out)
 
 
 def gpu_sample(root, proc=Path('/proc'), *, pids=None):

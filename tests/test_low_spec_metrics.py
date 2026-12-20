@@ -142,6 +142,15 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(result['swap_used_kib'], 300)
             self.assertEqual(result['pswpout_pages'], 9)
 
+    def test_vmstat_swap_reads_only_exact_counters(self):
+        vmstat = ('nr_free_pages 123\npswpin_aux 999\n'
+                  '  pswpout\t987654321098\nfuture_counter multiple values\npswpin 0')
+        self.assertEqual(metrics.swap_page_counts(vmstat), (0, 987654321098))
+        with self.assertRaises(KeyError):
+            metrics.swap_page_counts('pswpin 0\npswpout_aux 7\n')
+        with self.assertRaises(ValueError):
+            metrics.swap_page_counts('pswpin 0\npswpout 7 unexpected\n')
+
     def test_boot_fingerprint_reads_only_ephemeral_kernel_id(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp)
