@@ -1,0 +1,30 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -5650,13 +5650,19 @@
+         pass_bc_copies = st.bc_copies;
+         pass_depth = st.depth;
+         pass_depth_layer = st.depth_layer;
+-        pass_scale = 1.0f;
+-        pass_wide = 1.0f;
+-        pass_guest_width = 0;
+-        for (Image* img : st.colors) {
+-            if (img && img->scaled) pass_scale = img->scale, pass_wide = img->wide, pass_guest_width = img->guest_width;
+-        }
+-        if (st.depth && st.depth->scaled) pass_scale = st.depth->scale, pass_wide = st.depth->wide, pass_guest_width = st.depth->guest_width;
++        // Scaled depth wins; otherwise only the last scaled colour matters.
++        const Image* scaled_target = st.depth && st.depth->scaled ? st.depth : nullptr;
++        if (!scaled_target) {
++            for (auto it = st.colors.rbegin(); it != st.colors.rend(); ++it) {
++                if (*it && (*it)->scaled) {
++                    scaled_target = *it;
++                    break;
++                }
++            }
++        }
++        pass_scale = scaled_target ? scaled_target->scale : 1.0f;
++        pass_wide = scaled_target ? scaled_target->wide : 1.0f;
++        pass_guest_width = scaled_target ? scaled_target->guest_width : 0;
+         pass_color_format = st.color_formats.empty() ? VK_FORMAT_UNDEFINED : st.color_formats[0];
+         pass_color_layer = st.color_layers.empty() ? 0 : st.color_layers[0];
+         pass_color_level = st.color_levels.empty() ? 0 : st.color_levels[0];
