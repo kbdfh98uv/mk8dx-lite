@@ -1,0 +1,54 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -6434,13 +6434,14 @@
+         const VertexLayout& layout = CachedVertexLayout(prog->stages.front(), st.attribs, st.streams);
+         const auto& attrs = layout.attrs;
+         const auto& binds = layout.binds;
+-        auto& vb_offsets = draw_vb_offsets;
+-        vb_offsets.clear();
++        // The layout has one entry per game stream plus at most one zero stream.
++        // Every used offset is assigned before binding; the unused tail is not read.
++        size_t vb_count = 0;
+         for (const u32 stream : layout.streams) {
+             if (stream == kZeroStream) {
+                 const auto zeros = ZeroVertexOffset();
+                 if (!zeros) return false;
+-                vb_offsets.push_back(*zeros);
++                draw_vb_offsets[vb_count++] = *zeros;
+                 continue;
+             }
+             const u32 stride = stream * 2 < st.streams.size() ? st.streams[stream * 2] : 0;
+@@ -6497,11 +6498,12 @@
+             if (!off) {
+                 return false;
+             }
+-            vb_offsets.push_back(*off);
++            draw_vb_offsets[vb_count++] = *off;
+         }
+         // Every stream, including the zero input, reads from the upload ring.
+         // Reuse its handle list; only the per-draw offsets can change.
+-        const auto vb_buffers = std::span<const VkBuffer>{ring_vertex_buffers}.first(vb_offsets.size());
++        const auto vb_buffers = std::span<const VkBuffer>{ring_vertex_buffers}.first(vb_count);
++        const auto vb_offsets = std::span<const VkDeviceSize>{draw_vb_offsets}.first(vb_count);
+ 
+         // Descriptors first: resolving them may upload textures, which has to
+         // happen outside a render pass.
+@@ -9389,7 +9391,7 @@
+     void RecordObjMvDraw(ProgramEntry& prog, const DrawState& st, VkPrimitiveTopology topology, const VertexLayout& layout,
+                          const std::vector<VkWriteDescriptorSet>& writes, VkDescriptorSet set, const std::array<u8, kPushSize>& push,
+                          const VkViewport& vp, const VkViewport& vp_plain, const VkRect2D& sc, const float* bias,
+-                         std::span<const VkBuffer> vbs, const std::vector<VkDeviceSize>& vb_offs, bool indexed, u64 index_offset,
++                         std::span<const VkBuffer> vbs, std::span<const VkDeviceSize> vb_offs, bool indexed, u64 index_offset,
+                          VkIndexType index_type, u64 index_address, u32 count, u32 first, s32 base_vertex) {
+         const u32 prims = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? count / 3 : count >= 3 ? count - 2 : 0;
+         if (prims == 0) return;
+@@ -12961,7 +12963,7 @@
+     VertexLayout draw_layout;
+     std::array<VertexLayoutEntry, 64> vertex_layout_cache;
+     std::array<VkBuffer, kGameVertexStreams + 1> ring_vertex_buffers; // includes the zero stream
+-    std::vector<VkDeviceSize> draw_vb_offsets;
++    std::array<VkDeviceSize, kGameVertexStreams + 1> draw_vb_offsets; // same bound as ring_vertex_buffers
+     std::vector<VkWriteDescriptorSet> draw_writes;
+     std::vector<VkDescriptorBufferInfo> draw_buffer_infos;
+     std::vector<VkDescriptorImageInfo> draw_image_infos;
