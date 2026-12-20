@@ -1,0 +1,41 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -6736,6 +6736,8 @@
+                                 static_cast<int>(td.type), td.is_depth, td.count, bound);
+                 }
+                 const size_t first_info = image_infos.size();
++                // Pillarboxing only needs to know if any texture was resolved.
++                draw_has_textures |= d.count != 0;
+                 for (u32 e = 0; e < d.count; ++e) {
+                     image_infos.push_back(ResolveTexture(st, nvn_stage, td, e));
+                     if (last_resolve_scaled && std::fabs(last_resolve_scale - pass_scale) < 1e-4f &&
+@@ -6812,9 +6814,9 @@
+         // 16:9 layouts and keep their shape in the middle of it.
+         // A draw that reads a wide image is a full-screen copy or effect (the final copy, a blur behind a menu): it fills the target.
+         // A draw with no texture at all is a fade or a dimmer: it fills the target as well.
+-        const bool pillar = !UiWide() && pass_wide > 1.0001f && (post_phase || !frame_has_scene) && !draw_samples_wide && draw_textures > 0;
++        const bool pillar = !UiWide() && pass_wide > 1.0001f && (post_phase || !frame_has_scene) && !draw_samples_wide && draw_has_textures;
+         draw_samples_wide = false;
+-        draw_textures = 0;
++        draw_has_textures = false;
+         const float vx = pillar ? vs : vs * pass_wide;
+         const float pillar_x = pillar ? static_cast<float>(std::max(1u, pass_guest_width >> pass_color_level)) * vs * (pass_wide - 1.0f) * 0.5f : 0.0f;
+         VkViewport vp{static_cast<float>(st.viewport[0]) * vx + pillar_x,
+@@ -6981,7 +6983,6 @@
+     /// the game samples one, otherwise a white stand-in of the right type.
+     VkDescriptorImageInfo ResolveTexture(const DrawState& st, int nvn_stage,
+                                          const Shader::TextureDescriptor& td, u32 element) {
+-        ++draw_textures;
+         last_resolve_scaled = false;
+         static const bool white_bloom = [] {
+             const char* t = std::getenv("KARTRECOMP_NATIVE_SIMPLE");
+@@ -12650,7 +12651,7 @@
+     bool tune_aspect_wide = true;   ///< the game's camera aspect slot currently holds wide_x (else 1)
+     float cur_wide = 1.0f;          ///< this frame's factor: wide_x in a race, 1 in menus
+     int wide_race_frames = 0;       ///< frames left in which the picture counts as a race (see BeginFrameScale)
+-    int draw_textures = 0;          ///< textures the draw being set up reads
++    bool draw_has_textures = false; ///< whether texture resolution was attempted
+     bool draw_samples_wide = false; ///< the draw being set up reads a wide image
+     float pass_wide = 1.0f;       ///< the current pass's target: its extra horizontal factor
+     u32 pass_guest_width = 0;
