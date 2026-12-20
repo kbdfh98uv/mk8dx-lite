@@ -45,6 +45,7 @@ class ResourcePairTests(unittest.TestCase):
             (self.b, present_b, 32, 98 * ab.NS, 3 * Q, 90, 22),
         ):
             rows = self.make(range(0, 3 * ab.NS, Q), read=4_000_000)
+            rows[0]["elapsed_ns"] = 2_000_000  # first read starts at the capture origin
             for row in rows:
                 row.update(clock="windows-qpc", pid=pid, monotonic_ns=origin + row["elapsed_ns"])
             self.write(log, rows)
@@ -191,7 +192,7 @@ class ResourcePairTests(unittest.TestCase):
     def test_sampler_tail_limit_on_elapsed_and_present_paths(self):
         a, b = self.qpc_inputs()
         rows = list(ab.capture_rows(self.b))
-        rows[3]["read_wall_ns"] = 900_000_000  # straddles candidate start, excluded
+        rows[3]["read_wall_ns"] = 400_000_000  # straddles candidate start, excluded
         rows[4]["read_wall_ns"] = 9_000_000  # inside the same window as faster reads
         self.write(self.b, rows)
         args = (self.a, self.b, a, b, 40, 90, ab.NS, Q)
@@ -561,12 +562,44 @@ class ResourcePairTests(unittest.TestCase):
 
     def test_ignore_boundary_straddles_and_lifetime_peak(self):
         rows = self.make(range(0, ab.NS + 1, Q), read=10_000_000)
+        rows[0]["elapsed_ns"] = 5_000_000
         rows[0]["working_set_bytes"] = rows[-1]["working_set_bytes"] = 9 * 2**30
         self.write(self.a, rows)
-        r = ab.summarize(self.a, 0, ab.NS, 3 * Q)
+        r = ab.summarize(self.a, 1, ab.NS - 1, 3 * Q)
         self.assertEqual(r["samples"], 3)
         self.assertEqual(r["sampled_peak_working_set_bytes"], 128 * MIB)
         self.assertEqual(r["median_read_cpu_ms"], 5)
+
+    def test_floored_midpoint_keeps_exact_odd_read_at_start(self):
+        rows = self.make([1, 100, 199])
+        rows[0].update(read_wall_ns=3, working_set_bytes=999 * MIB)
+        rows[-1].update(read_wall_ns=3, working_set_bytes=1000 * MIB)
+        self.write(self.a, rows)
+        report = ab.summarize(self.a, 0, 201, 100)
+        self.assertEqual(report["samples"], 3)
+        self.assertEqual(report["sampled_peak_working_set_bytes"], 1000 * MIB)
+        with self.assertRaisesRegex(ValueError, "fewer than three samples"):
+            ab.summarize(self.a, 0, 200, 100)
+
+    def test_reject_read_before_origin_and_overlap_in_both_modes(self):
+        a, b = self.qpc_inputs()
+        valid = list(ab.capture_rows(self.b))
+        for index, width, reason in (
+            (0, 4_000_002, "before capture origin"),
+            (2, 496_000_001, "overlapping resource read intervals"),
+        ):
+            broken = [dict(row) for row in valid]
+            broken[index]["read_wall_ns"] = width
+            self.write(self.b, broken)
+            with self.subTest(reason=reason):
+                with self.assertRaisesRegex(ValueError, reason):
+                    ab.compare(self.a, self.b, Q, 3 * Q, ab.NS, Q)
+                with self.assertRaisesRegex(ValueError, reason):
+                    ab.compare_present(self.a, self.b, a, b, 40, 90, ab.NS, Q)
+        # A read ending exactly when the next read starts does not overlap.
+        valid[2]["read_wall_ns"] = 496_000_000
+        self.write(self.b, valid)
+        self.assertEqual(len(list(ab.capture_rows(self.b))), len(valid))
 
     def test_large_gap_and_partial_window(self):
         for ticks in ((0, Q, 2 * Q, 7 * Q, 8 * Q), (0, Q, 2 * Q)):

@@ -42,8 +42,15 @@ def unique_resource_fields(fields):
     return row
 
 
+def sample_bounds(row):
+    """Reconstruct the Windows sampler's interval from its floored midpoint."""
+    midpoint = row["elapsed_ns"]
+    wall = row["read_wall_ns"]
+    return midpoint - wall // 2, midpoint + (wall + 1) // 2
+
+
 def capture_rows(path):
-    previous = previous_identity = None
+    previous = previous_identity = prior_end = None
     with path.open(encoding="utf-8") as file:
         for i, line in enumerate(file, 1):
             try:
@@ -62,6 +69,12 @@ def capture_rows(path):
                     any(row[k] < previous[k] for k in ("cpu_user_ns", "cpu_kernel_ns"))
                 ):
                     raise ValueError("elapsed time or CPU counters restarted")
+                begin, end = sample_bounds(row)
+                if begin < 0:
+                    raise ValueError("resource read begins before capture origin")
+                if prior_end is not None and begin < prior_end:
+                    raise ValueError("overlapping resource read intervals")
+                prior_end = end
             except ValueError as exc:
                 raise ValueError(f"{path.name}:{i}: {exc}") from exc
             previous, previous_identity = row, identity
@@ -309,9 +322,11 @@ def compare_present(baseline, candidate, present_a, present_b, first_a, first_b,
 def summarize(path, start, span, max_gap, *, include_identity=False):
     stop = start + span
     # Use only samples whose entire read lies within the chosen window.
-    rows = [r for r in capture_rows(path)
-            if 2 * (r["elapsed_ns"] - start) >= r["read_wall_ns"]
-            and 2 * (stop - r["elapsed_ns"]) >= r["read_wall_ns"]]
+    rows = []
+    for row in capture_rows(path):
+        begin, end = sample_bounds(row)
+        if start <= begin and end <= stop:
+            rows.append(row)
     if len(rows) < 3:
         raise ValueError(f"{path.name}: matched window has fewer than three samples")
     ticks = [r["elapsed_ns"] for r in rows]
