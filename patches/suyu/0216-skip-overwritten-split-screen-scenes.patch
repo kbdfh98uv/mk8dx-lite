@@ -1,0 +1,42 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -8668,6 +8668,7 @@
+         static const u64 pass_log_from = [] { const char* v = std::getenv("KARTRECOMP_PASS_LOG_FROM"); return v ? std::strtoull(v, nullptr, 10) : 0ull; }();
+         const bool log_passes = (pass_log && frames % pass_log == 0) || (pass_log_from && frames >= pass_log_from && frames < pass_log_from + 20);
+         size_t first_depth = SIZE_MAX;
++        size_t split_scan_start = SIZE_MAX;
+         size_t split_scan_end = 0;
+         size_t last_depth = SIZE_MAX;
+         size_t last_any_depth = SIZE_MAX;
+@@ -8691,7 +8692,11 @@
+             const Command& c = *fc.cmd;
+             const size_t pass_index = passes.size();
+             Pass& p = passes.emplace_back(&c, std::nullopt, c.Ex().depth.valid, false);
+-            if (p.depth && first_depth == SIZE_MAX) first_depth = pass_index;
++            if (p.depth) {
++                if (first_depth == SIZE_MAX) first_depth = pass_index;
++                // Until the first possible view ends, every depth pass replaces the previous scene.
++                if (split_scan_end == 0) split_scan_start = pass_index;
++            }
+             if (!c.Ex().colors.empty() && c.Ex().colors[0].valid) {
+                 const TextureDesc& color = c.Ex().colors[0];
+                 const auto info = MapFormat(color.format);
+@@ -8707,7 +8712,7 @@
+                         last_depth = pass_index;
+                         first_post_scene_tonemap = SIZE_MAX;
+                     }
+-                } else if (p.tonemap_format && p.key) {
++                } else if (p.tonemap_format && p.key && first_depth != SIZE_MAX) {
+                     split_scan_end = pass_index + 1;
+                 }
+                 // Neither candidate search can match anything before its first keyed tonemap.
+@@ -8753,7 +8758,7 @@
+             const Pass* last_scene = nullptr;
+             const ImageKey* view_target = nullptr;
+             // A cycle starts at a depth pass and ends at a keyed tonemap pass without depth.
+-            for (size_t i = first_depth; i < split_scan_end; ++i) {
++            for (size_t i = split_scan_start; i < split_scan_end; ++i) {
+                 const Pass& p = passes[i];
+                 if (p.depth) {
+                     depth_since = true;
