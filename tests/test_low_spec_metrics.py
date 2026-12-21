@@ -1658,6 +1658,25 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(result['system_pressure']['memory'], 'some avg10=1.00 total=1000')
             self.assertIsNone(result['system_pressure']['io'])
 
+    def test_gpu_keeps_last_descriptor_counters_without_identity_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fdinfo = root / '17' / 'fdinfo'
+            fdinfo.mkdir(parents=True)
+            identity = 'drm-driver: amdgpu\ndrm-client-id: 7\n'
+            (fdinfo / '2').write_text(identity + 'drm-engine-gfx: 25 ns\n')
+            (fdinfo / '10').write_text(identity + 'drm-resident-vram: 64 KiB\n')
+            (fdinfo / '3').write_text(identity + 'drm-pdev: 0000:11:00.0\n')
+            result = metrics.gpu_sample(17, root, pids=[17])
+            self.assertEqual(result['clients'], [
+                dict(driver='amdgpu', device='', client_id='7',
+                     owners=[dict(pid=17, fd='10'), dict(pid=17, fd='2')],
+                     counters={'drm-engine-gfx': '25 ns'}),
+                dict(driver='amdgpu', device='0000:11:00.0', client_id='7',
+                     owners=[dict(pid=17, fd='3')], counters={}),
+            ])
+            self.assertEqual(result['unidentifiable'], 0)
+
     def test_gpu_reports_missing_fdinfo(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

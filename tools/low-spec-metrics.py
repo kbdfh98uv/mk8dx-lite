@@ -176,11 +176,11 @@ def gpu_sample(root, proc=Path('/proc'), *, pids=None):
     unidentifiable = 0
     for pid in sorted(descendants(root, proc) if pids is None else pids):
         try:
-            entries = list((proc / str(pid) / 'fdinfo').iterdir())
+            entries = sorted((proc / str(pid) / 'fdinfo').iterdir())
         except OSError:
             unreadable += 1
             continue
-        for entry in sorted(entries):
+        for entry in entries:
             try:
                 raw = entry.read_text()
             except OSError:
@@ -197,18 +197,23 @@ def gpu_sample(root, proc=Path('/proc'), *, pids=None):
                     drm[key] = value.strip()
             if not drm:
                 continue
-            if not drm.get('drm-driver') or not drm.get('drm-client-id', '').isdigit():
+            driver = drm.pop('drm-driver', '')
+            client_id = drm.pop('drm-client-id', '')
+            if not driver or not client_id.isdigit():
                 unidentifiable += 1
                 continue
             # drm-client-id is unique globally, or within drm-pdev when present.
-            key = (drm['drm-driver'], drm.get('drm-pdev', ''), drm['drm-client-id'])
-            record = clients.setdefault(key, {'driver': key[0], 'device': key[1],
-                                              'client_id': key[2], 'owners': [], 'counters': {}})
-            record['owners'].append({'pid': pid, 'fd': entry.name})
-            # Readings from duplicate descriptors may differ slightly in time.
-            # Keep the most recently read record, rather than adding duplicate counters.
-            record['counters'] = {k: v for k, v in drm.items()
-                                  if k not in ('drm-driver', 'drm-pdev', 'drm-client-id')}
+            device = drm.pop('drm-pdev', '')
+            key = (driver, device, client_id)
+            owner = {'pid': pid, 'fd': entry.name}
+            record = clients.get(key)
+            if record is None:
+                clients[key] = {'driver': driver, 'device': device, 'client_id': client_id,
+                                'owners': [owner], 'counters': drm}
+            else:
+                record['owners'].append(owner)
+                # Keep the most recent reading, not the sum of duplicate counters.
+                record['counters'] = drm
     pressure = {}
     for resource in ('cpu', 'memory', 'io'):
         try:
