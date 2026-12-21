@@ -1,0 +1,14 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -8717,7 +8717,9 @@
+             bool depth_since = false;
+             const Pass* last_scene = nullptr;
+             const ImageKey* view_target = nullptr;
+-            for (const Pass& p : passes) {
++            // No split-screen cycle can start before the first depth pass.
++            for (size_t i = first_depth; i < passes.size(); ++i) {
++                const Pass& p = passes[i];
+                 if (p.depth) {
+                     depth_since = true;
+                     last_scene = &p;
