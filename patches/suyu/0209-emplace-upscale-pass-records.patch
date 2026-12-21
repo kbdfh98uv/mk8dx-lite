@@ -1,0 +1,37 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -8660,8 +8660,9 @@
+                 continue;
+             }
+             const Command& c = *fc.cmd;
+-            Pass p{&c, std::nullopt, c.Ex().depth.valid, false};
+-            if (p.depth && first_depth == SIZE_MAX) first_depth = passes.size();
++            const size_t pass_index = passes.size();
++            Pass& p = passes.emplace_back(&c, std::nullopt, c.Ex().depth.valid, false);
++            if (p.depth && first_depth == SIZE_MAX) first_depth = pass_index;
+             if (!c.Ex().colors.empty() && c.Ex().colors[0].valid) {
+                 const TextureDesc& color = c.Ex().colors[0];
+                 const auto info = MapFormat(color.format);
+@@ -8671,16 +8672,15 @@
+                 // A 3D pass: colour and depth. The tonemap may run with the scene's depth target still bound (a "dt" pass): that
+                 // is the tonemap, not the scene, or the split lands after the HUD (HUD, results and menus at the scene scale, and
+                 // the full-screen tonemap draw jittered).
+-                if (c.Ex().depth.valid) {
+-                    last_any_depth = passes.size();
+-                    if (!p.tonemap_format || last_depth == SIZE_MAX) last_depth = passes.size();
++                if (p.depth) {
++                    last_any_depth = pass_index;
++                    if (!p.tonemap_format || last_depth == SIZE_MAX) last_depth = pass_index;
+                 }
+             }
+-            passes.push_back(p);
+             // Only early tonemap passes need a draw-presence bit; all other
+-            // counts are diagnostic. Rebind after push, which can reallocate.
++            // counts are diagnostic. Rebind after emplace, which can reallocate.
+             draw_count = (log_passes || (first_depth == SIZE_MAX && p.tonemap_format && p.key))
+-                             ? &passes.back().draws : nullptr;
++                             ? &p.draws : nullptr;
+         }
+         // Only depth passes into the tonemap image: no separate scene pass (menus drawing 3D straight into it) keeps the old rule.
+         if (last_depth != SIZE_MAX && passes[last_depth].tonemap_format) last_depth = last_any_depth;
