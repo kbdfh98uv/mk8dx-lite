@@ -1,0 +1,32 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -8650,12 +8650,17 @@
+         size_t first_depth = SIZE_MAX;
+         size_t last_depth = SIZE_MAX;
+         size_t last_any_depth = SIZE_MAX;
++        size_t first_early_draw = SIZE_MAX;
+         u32* draw_count = nullptr;
+         for (const FrameCommand& fc : frame.commands) {
+             if (fc.cmd->op != Op::SetRenderTargets) {
+                 if (draw_count && fc.cmd->op == Op::Draw) {
+                     ++*draw_count;
+-                    if (!log_passes) draw_count = nullptr;
++                    if (!log_passes) {
++                        // This pointer is set only for keyed tonemap passes before any depth.
++                        if (first_early_draw == SIZE_MAX) first_early_draw = passes.size() - 1;
++                        draw_count = nullptr;
++                    }
+                 }
+                 continue;
+             }
+@@ -8776,7 +8781,8 @@
+             const auto is_early = [&](const std::optional<ImageKey>& k) {
+                 return k && std::any_of(early.begin(), early.end(), [&](const ImageKey* x) { return *x == *k; });
+             };
+-            for (size_t i = 0; i < first_depth; ++i) {
++            // Without diagnostics, skip passes that cannot contribute an early UI target.
++            for (size_t i = log_passes ? 0 : first_early_draw; i < first_depth; ++i) {
+                 const Pass& p = passes[i];
+                 if (!p.tonemap_format || p.draws == 0 || !p.key || is_early(p.key)) continue;
+                 if (early.size() < local.size()) {
