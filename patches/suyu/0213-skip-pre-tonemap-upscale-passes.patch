@@ -1,0 +1,57 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -8671,6 +8671,7 @@
+         size_t split_scan_end = 0;
+         size_t last_depth = SIZE_MAX;
+         size_t last_any_depth = SIZE_MAX;
++        size_t first_post_scene_tonemap = SIZE_MAX;
+         size_t first_early_draw = SIZE_MAX;
+         u32* draw_count = nullptr;
+         for (const FrameCommand& fc : frame.commands) {
+@@ -8700,10 +8701,18 @@
+                 // the full-screen tonemap draw jittered).
+                 if (p.depth) {
+                     last_any_depth = pass_index;
+-                    if (!p.tonemap_format || last_depth == SIZE_MAX) last_depth = pass_index;
++                    if (!p.tonemap_format || last_depth == SIZE_MAX) {
++                        last_depth = pass_index;
++                        first_post_scene_tonemap = SIZE_MAX;
++                    }
+                 } else if (p.tonemap_format && p.key) {
+                     split_scan_end = pass_index + 1;
+                 }
++                // Neither candidate search can match anything before its first keyed tonemap.
++                if (p.tonemap_format && p.key && pass_index != last_depth &&
++                    first_post_scene_tonemap == SIZE_MAX) {
++                    first_post_scene_tonemap = pass_index;
++                }
+             }
+             // Only early tonemap passes need a draw-presence bit; all other
+             // counts are diagnostic. Rebind after emplace, which can reallocate.
+@@ -8712,6 +8721,7 @@
+         }
+         // Only depth passes into the tonemap image: no separate scene pass (menus drawing 3D straight into it) keeps the old rule.
+         if (last_depth != SIZE_MAX && passes[last_depth].tonemap_format) last_depth = last_any_depth;
++        const size_t tonemap_start = std::max(last_depth + 1, first_post_scene_tonemap);
+         frame_has_scene = last_depth != SIZE_MAX;
+         struct PassLogGuard {
+             const std::vector<Pass>* passes;
+@@ -8824,7 +8834,7 @@
+             }
+             if (!early.empty()) {
+                 size_t cand = SIZE_MAX;
+-                for (size_t i = last_depth + 1; i < passes.size(); ++i) {
++                for (size_t i = tonemap_start; i < passes.size(); ++i) {
+                     const Pass& p = passes[i];
+                     if (cand == SIZE_MAX) {
+                         if (p.tonemap_format && p.key && !is_early(p.key)) cand = i;
+@@ -8857,7 +8867,7 @@
+         // The tonemap candidate is the latest tonemap-format pass into a new image (the end-of-Grand-Prix screen tonemaps into
+         // one image, post-processes, then into another that the results board is drawn on); the HUD is the first later pass
+         // without depth into the candidate's image.
+-        for (size_t i = last_depth + 1; i < passes.size(); ++i) {
++        for (size_t i = tonemap_start; i < passes.size(); ++i) {
+             const Pass& p = passes[i];
+             if (t && p.key && *p.key == *t) {
+                 if (p.depth) continue;
