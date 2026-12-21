@@ -1,0 +1,13 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -8809,7 +8809,8 @@
+         // image is upscaled (right before the composite), and the final image, board included, is drawn at the output size.
+         // Race frames only clear the final image before the 3D, so they keep the usual split.
+         ui_key.reset();
+-        if (last_depth != SIZE_MAX) {
++        // Early UI composition needs a post-scene tonemap candidate.
++        if (last_depth != SIZE_MAX && tonemap_start < passes.size()) {
+             // The pass list is stable here. Hold references instead of copying keys,
+             // and don't allocate for the usual handful of early UI targets.
+             std::array<const ImageKey*, 8> local;
