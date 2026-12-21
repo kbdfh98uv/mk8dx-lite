@@ -79,11 +79,16 @@ class Process:
         self.handle = api.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
         if not self.handle:
             raise C.WinError()
-        self.memory = MemoryCounters(size=C.sizeof(MemoryCounters))
-        self.times = tuple(FileTime() for _ in range(4))
-        # The backing objects live as long as this sampler; reuse their argument wrappers.
-        self._time_args = (self.handle, *(C.byref(value) for value in self.times))
-        self._memory_args = (self.handle, C.byref(self.memory), self.memory.size)
+        try:
+            self.memory = MemoryCounters(size=C.sizeof(MemoryCounters))
+            self.times = tuple(FileTime() for _ in range(4))
+            # The backing objects live as long as this sampler; reuse their argument wrappers.
+            self._time_args = (self.handle, *(C.byref(value) for value in self.times))
+            self._memory_args = (self.handle, C.byref(self.memory), self.memory.size)
+        except BaseException:
+            # __exit__ cannot run when construction fails.
+            api.CloseHandle(self.handle)
+            raise
 
     def __enter__(self):
         return self

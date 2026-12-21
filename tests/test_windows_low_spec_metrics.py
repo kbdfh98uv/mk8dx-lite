@@ -123,6 +123,24 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(row["cpu_user_ns"], 3500)
         self.assertEqual(row["page_faults_total"], 33)
 
+    def test_constructor_releases_handle_when_preparing_read_arguments_fails(self):
+        # Fail after preparing the FILETIME arguments, while retaining the original error.
+        for failure in (MemoryError("allocation failed"), KeyboardInterrupt()):
+            with self.subTest(failure=type(failure).__name__):
+                self.api.reset_mock()
+                with patch.object(C, "byref", side_effect=[None] * 4 + [failure]):
+                    with self.assertRaises(type(failure)) as raised:
+                        metrics.Process(8, self.api)
+                self.assertIs(raised.exception, failure)
+                self.api.CloseHandle.assert_called_once_with(17)
+
+    def test_constructor_does_not_close_if_open_fails(self):
+        self.api.OpenProcess.return_value = None
+        with patch.object(C, "WinError", return_value=OSError("open denied"), create=True):
+            with self.assertRaisesRegex(OSError, "open denied"):
+                metrics.Process(8, self.api)
+        self.api.CloseHandle.assert_not_called()
+
     def test_reused_read_arguments_still_report_fresh_values(self):
         self.api.GetProcessTimes.return_value = True
 
