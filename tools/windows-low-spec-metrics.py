@@ -136,6 +136,8 @@ class Process:
 def capture(process, output, duration_ns, interval_ns, *, clock=time.perf_counter_ns,
             cpu_clock=time.process_time_ns, sleep=time.sleep, qpc_pid=None):
     """Return sample count; sample on a fixed grid without catching up missed slots."""
+    # Reuse the compact encoder for the full capture, outside the read timing.
+    encode_row = json.JSONEncoder(separators=(",", ":")).encode
     started = clock()
     deadline = started + duration_ns
     count = 0
@@ -156,7 +158,7 @@ def capture(process, output, duration_ns, interval_ns, *, clock=time.perf_counte
         })
         if qpc_pid is not None:
             row.update(pid=qpc_pid, monotonic_ns=midpoint, clock="windows-qpc")
-        output.write(json.dumps(row, separators=(",", ":")) + "\n")
+        output.write(encode_row(row) + "\n")
         count += 1
         now = clock()
         target = started + ((now - started) // interval_ns + 1) * interval_ns

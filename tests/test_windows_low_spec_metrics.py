@@ -77,6 +77,32 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual([r["monotonic_ns"] for r in rows], [12_020_000_000, 12_270_000_000])
         self.assertEqual([(r["pid"], r["clock"]) for r in rows], [(42, "windows-qpc")] * 2)
 
+    def test_reused_encoder_preserves_compact_jsonl(self):
+        for pid in (None, 42):
+            with self.subTest(pid=pid):
+                clock, buf = FakeClock(), io.StringIO()
+                clock.now = 12_000_000_000
+                samples = [
+                    {"private_commit_bytes": 1 << 35, "note": "test \u2603\n"},
+                    {"private_commit_bytes": 1 << 36, "note": "test \u00f1"},
+                ]
+                source = Mock()
+                source.read.side_effect = [dict(row) for row in samples]
+                n = metrics.capture(source, buf, 500_000_000, 250_000_000,
+                                    clock=clock.clock, sleep=clock.sleep,
+                                    cpu_clock=clock.clock, qpc_pid=pid)
+                self.assertEqual(n, 2)
+                lines = []
+                for i, row in enumerate(samples):
+                    elapsed = i * 250_000_000
+                    row.update(schema="windows-process-resources-v1", elapsed_ns=elapsed,
+                               sampler_interval_ns=250_000_000, read_wall_ns=0, read_cpu_ns=0)
+                    if pid is not None:
+                        row.update(pid=pid, monotonic_ns=12_000_000_000 + elapsed,
+                                   clock="windows-qpc")
+                    lines.append(json.dumps(row, separators=(",", ":")) + "\n")
+                self.assertEqual(buf.getvalue(), "".join(lines))
+
     def test_exit_is_not_zero_measurement(self):
         source = Mock()
         source.read.side_effect = [{"private_commit_bytes": 5}, None]
