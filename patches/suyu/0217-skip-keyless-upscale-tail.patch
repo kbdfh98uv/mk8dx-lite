@@ -1,0 +1,51 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -8652,6 +8652,8 @@
+         size_t split_scan_end = 0;
+         size_t last_depth = SIZE_MAX;
+         size_t last_any_depth = SIZE_MAX;
++        // Bound key-based searches without removing passes needed by diagnostics.
++        size_t keyed_pass_end = 0;
+         size_t first_post_scene_tonemap = SIZE_MAX;
+         size_t first_early_draw = SIZE_MAX;
+         size_t early_draw_end = 0;
+@@ -8680,7 +8682,10 @@
+             if (!c.Ex().colors.empty() && c.Ex().colors[0].valid) {
+                 const TextureDesc& color = c.Ex().colors[0];
+                 const auto info = MapFormat(color.format);
+-                if (info && color.width != 0) p.key = key_of(color, *info);
++                if (info && color.width != 0) {
++                    p.key = key_of(color, *info);
++                    keyed_pass_end = pass_index + 1;
++                }
+                 p.tonemap_format = info && info->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
+                                    (color.width == frame.present.width || color.width == PictureWidth(frame));
+                 // A 3D pass: colour and depth. The tonemap may run with the scene's depth target still bound (a "dt" pass): that
+@@ -8823,7 +8828,7 @@
+             }
+             if (!early.empty()) {
+                 size_t cand = SIZE_MAX;
+-                for (size_t i = tonemap_start; i < passes.size(); ++i) {
++                for (size_t i = tonemap_start; i < keyed_pass_end; ++i) {
+                     const Pass& p = passes[i];
+                     if (cand == SIZE_MAX) {
+                         if (p.tonemap_format && p.key && !is_early(p.key)) cand = i;
+@@ -8856,7 +8861,7 @@
+         // The tonemap candidate is the latest tonemap-format pass into a new image (the end-of-Grand-Prix screen tonemaps into
+         // one image, post-processes, then into another that the results board is drawn on); the HUD is the first later pass
+         // without depth into the candidate's image.
+-        for (size_t i = tonemap_start; i < passes.size(); ++i) {
++        for (size_t i = tonemap_start; i < keyed_pass_end; ++i) {
+             const Pass& p = passes[i];
+             if (t && p.key && *p.key == *t) {
+                 if (p.depth) continue;
+@@ -8877,7 +8882,7 @@
+                 if (const auto info = MapFormat(frame.present.format)) present_key = key_of(frame.present, *info);
+             }
+             if (!present_key) return;
+-            for (size_t i = t_index + 1; i < passes.size(); ++i) {
++            for (size_t i = t_index + 1; i < keyed_pass_end; ++i) {
+                 if (passes[i].key == present_key) {
+                     hud_cmd = passes[i].cmd;
+                     tm_desc = passes[t_index].cmd->Ex().colors[0];
